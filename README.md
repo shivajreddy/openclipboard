@@ -13,7 +13,7 @@
 <p align="center">
   <a href="https://github.com/shivajreddy/openclipboard/releases/latest"><img src="https://img.shields.io/github/v/release/shivajreddy/openclipboard?color=3e51d9" alt="Latest release"></a>
   <a href="https://github.com/shivajreddy/openclipboard/actions/workflows/ci.yml"><img src="https://github.com/shivajreddy/openclipboard/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/shivajreddy/openclipboard?color=3e51d9" alt="MIT license"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-3e51d9" alt="MIT license"></a>
 </p>
 
 <picture>
