@@ -25,10 +25,8 @@ priv fn linux_command(copy: bool) -> std.sys.Command needs { std.sys.Env } {
         std.sys.argv_command(["xclip", "-selection", "clipboard", if copy { "-in" } else { "-out" }])
     }
     cmd.timeout_ns = 750_000_000
-    if copy {
-        cmd.stdout = .Null
-        cmd.stderr = .Null
-    }
+    // argv_command discards stdout, which holds the text being read.
+    if copy { cmd.stderr = .Null } else { cmd.stdout = .Capture }
     cmd
 }
 
