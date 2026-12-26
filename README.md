@@ -1,74 +1,125 @@
-# <img src="web/openclipboard.png" width="40" alt=""> OpenClipboard
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.png">
+    <img src="assets/logo-light.png" width="430" alt="OpenClipboard">
+  </picture>
+</p>
 
-OpenClipboard shares text, images and files between devices on a trusted local network. One desktop hosts a session. Other devices join from a browser or run OpenClipboard for background text sync. There is no account, cloud service, or installed background service.
+<p align="center">
+  <b>Copy on one device. Paste on another.</b><br>
+  A shared clipboard for your computers and phones, over your own Wi-Fi. No cloud, no account.
+</p>
 
-**Upgrading?** Save anything you need before stopping the old session. The pairing protocol changed. Update every desktop, including its `web/` folder, then reload the dashboard and pair devices with fresh invitations.
+<p align="center">
+  <a href="https://github.com/shivajreddy/openclipboard/releases/latest"><img src="https://img.shields.io/github/v/release/shivajreddy/openclipboard?color=3e51d9" alt="Latest release"></a>
+  <a href="https://github.com/shivajreddy/openclipboard/actions/workflows/ci.yml"><img src="https://github.com/shivajreddy/openclipboard/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/shivajreddy/openclipboard?color=3e51d9" alt="MIT license"></a>
+</p>
 
-## Start and pair
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/screenshot-dark.png">
+  <img src="assets/screenshot-light.png" alt="The same shared history open on a desktop and a phone">
+</picture>
 
-1. On Windows, extract `OpenClipboard-Windows-x64.zip` and open **ocb.exe**. Keep `web/` next to the executable. The dashboard opens in your browser. The console shows a private link for reopening it. Never share that link.
-2. Select **Pair a device**. On your phone, scan the QR code with the camera. On another computer, open the invitation link in a browser. Choose a device name and join. Each invitation works once for five minutes or until you close the pairing window. Everyone who joins can see the current history, including pins.
-3. To sync in the background between desktops, start OpenClipboard on both. On the second desktop, select **Join another clipboard** and paste the *invitation* link from the first. Each computer has its own **Auto-send text** and **Auto-copy incoming text** switches. They start off. Enable both on both computers for two-way text sync.
-4. Type or paste into the box, attach or drop files, then choose **Send** (`Ctrl`/`⌘` + `Enter`). Browsers with clipboard access also show a **Paste** button for text and screenshots. On the other device, choose **Copy** and paste into your app. Click an item for a larger preview or to save it. Press `/` to search names, senders, formats and previews.
+- **Text, images and files.** Links, code, colors and rich text too, up to 16 MiB each.
+- **Nothing to install on your phone.** Scan a QR code and use the browser.
+- **Automatic sync between desktops.** Copy text on one computer and paste it on the other. Off until you turn it on.
+- **Shared history.** Search it, pin what matters, clear the rest. It stays in memory and is gone when you stop the app.
+- **Private to your network.** No server in the middle, no sign-up, no telemetry.
 
-**Pause** blocks new transfers and guest access. It leaves the host's history intact. **Leave clipboard** on a linked desktop restores its previous local history. The host can disconnect a device with the × beside its name. **Power → Stop OpenClipboard** or `Ctrl+C` in the console ends the process and discards the session. Closing the browser alone leaves OpenClipboard running, including any automatic sync you enabled. A browser guest may need a fresh invitation after closing its tab.
+> [!WARNING]
+> **OpenClipboard is experimental.** Use it on a network you trust and keep passwords out of it. The page loads over plain HTTP, and the encryption library has not been audited. [What that means](#privacy-and-security)
 
-If a different dashboard tab joins or leaves a clipboard, reload the old tab before using it again. This keeps actions intended for one history from changing another.
+## Download
 
-## Formats and limits
+| System | File |
+|---|---|
+| Windows 10 or 11, x64 | [OpenClipboard-Windows-x64.zip](https://github.com/shivajreddy/openclipboard/releases/latest/download/OpenClipboard-Windows-x64.zip) |
+| macOS 15 or newer, Apple silicon | [OpenClipboard-macOS-arm64.tar.gz](https://github.com/shivajreddy/openclipboard/releases/latest/download/OpenClipboard-macOS-arm64.tar.gz) |
+| Linux, x64 (Ubuntu 22.04, Debian 12 or newer) | [OpenClipboard-Linux-x64.tar.gz](https://github.com/shivajreddy/openclipboard/releases/latest/download/OpenClipboard-Linux-x64.tar.gz) |
 
-- Text, links, code and hex colors use UTF-8. When the browser supplies HTML and plain text together, pasting into an empty composer preserves both. Editing switches to plain text. Rich copy depends on the browser and destination app.
-- Paste screenshots, or attach images, RTF documents, archives, audio, video and other files. Files keep their original bytes. Common raster images can be previewed. Browsers with clipboard permission can copy them as a still PNG; on phones and HTTP pages, try long-pressing text or saving an image. Files transfer as downloads.
-- Automatic desktop sync is for new plain text up to 1 MiB, including the text alternative of formatted items. Desktop apps sample clipboard changes; rapid successive copies can collapse to the latest value. When a linked desktop sees both a new local copy and an incoming update in one poll, the local copy wins. Mobile and browser-only clients require a user gesture. There are no native mobile apps.
-- Maximum 16 devices including the host, 16 MiB per item, 64 items and 64 MiB of history payload per session. Older unpinned items roll off first. Pinned items survive **Clear history** and count toward the limits. Stop clears everything.
-- Before sending, the dashboard checks that the draft and files fit alongside the pins it can see. It sends items one at a time. A network error can leave a batch partly sent, and another device can change the history during a send.
+**Windows:** extract the ZIP and open `ocb.exe`. The app is not code-signed yet, so SmartScreen may stop it the first time: choose **More info**, then **Run anyway**. If Windows says `VCRUNTIME140.dll` is missing, install the [Visual C++ runtime](https://aka.ms/vs/17/release/vc_redist.x64.exe).
 
-## Privacy and networking
+**macOS:** use Terminal. If you download with a browser, macOS blocks the app because it is not notarized by Apple yet.
 
-**Experimental. Use a trusted private network and avoid secrets.** The host listens on IPv4 TCP port `47381` by default. The interface is served over HTTP. The app encrypts API requests and replies using AES-GCM with random per-device keys. Invitations carry secrets in URL fragments and are replaced with session credentials on join. The host can read the content. An attacker able to change the HTTP page could capture keys or data. Blood 0.0.23's cryptography is pre-alpha and unaudited. Do not expose this port to the public internet.
+```sh
+curl -L https://github.com/shivajreddy/openclipboard/releases/latest/download/OpenClipboard-macOS-arm64.tar.gz | tar xz
+./OpenClipboard/ocb
+```
 
-Automatic sharing may include passwords, one-time codes and private messages. Pause before copying sensitive material. OpenClipboard filters dashboard and invitation links in shared text, including pasted HTML. It does not scan files or images for secrets. Windows and macOS skip some private clipboard markers, but apps do not all set them. OpenClipboard keeps its history in RAM. Browsers use tab session storage for credentials. Downloads, clipboard managers, the system clipboard and copies already received can outlive a session.
+**Linux:** extract the archive and run `./OpenClipboard/ocb`. Automatic sync needs `xclip` on X11 or `wl-clipboard` on Wayland.
 
-If pairing fails, select the correct Wi-Fi or private VPN address in the pairing window. Both devices need to reach that address. Guest Wi-Fi can isolate clients. Allow OpenClipboard on trusted private networks if your firewall asks.
+Keep the `web` folder next to the program.
+
+## Use it
+
+1. **Open the app on one computer.** The dashboard opens in your browser.
+2. **Choose Pair a device.** Scan the QR code with your phone, or open the link on another computer.
+3. **Paste, type or drop something in, then choose Send.** It appears on every paired device. Choose **Copy** there and paste it anywhere.
+
+### Sync two desktops automatically
+
+Run OpenClipboard on both. On the second, choose **Join another clipboard** and paste the invitation link from the first. Then turn on **Auto-send text** and **Auto-copy incoming text** on both. Sync keeps running after you close the browser tab.
+
+### Pause, leave and stop
+
+- **Pause** blocks new transfers and guest access. The history stays.
+- **×** next to a device disconnects it. **Leave clipboard** on a linked desktop brings back its own history.
+- **Power → Stop OpenClipboard**, or `Ctrl+C` in the console, ends the session and erases the history. Closing the browser tab does not.
+
+## Good to know
+
+- An invitation works once, for five minutes, while the pairing window is open. Everyone who joins sees the whole history, including pins.
+- The console also prints a private dashboard link. It gives full control, so never share it.
+- Limits per session: 16 devices, 64 items and 64 MiB in total. The oldest unpinned items drop off first. Pins count toward the limits.
+- Automatic sync covers plain text up to 1 MiB. Send images and files from the dashboard.
+- Phones cannot sync in the background. Browsers on a phone may ask you to long-press to paste text or save an image.
+- If two tabs show the dashboard and one joins or leaves a clipboard, reload the other.
+
+## Privacy and security
+
+**What leaves your computer:** only what you send or choose to sync, and only to devices you paired. The app contacts no other server.
+
+**What is protected:** requests and replies are encrypted with AES-GCM, using a random key for each device.
+
+**What is not:**
+
+- The dashboard loads over HTTP. Someone who can tamper with traffic on your network could change the page and capture keys or content.
+- The cryptography comes from [Blood](https://github.com/anomalyco/blood) 0.0.23, which is pre-alpha and unaudited.
+- The host computer can read everything that is shared.
+
+So use a trusted home or office network or a private VPN, and never expose the port to the internet.
+
+**Automatic sync can pick up passwords and one-time codes.** Choose **Pause** before copying anything sensitive. Windows and macOS let apps mark a copy as private, and OpenClipboard skips those, but not every app does it. It also refuses to share its own invitation and dashboard links. It does not look for secrets in files or images.
+
+**Stopping erases the history, not the copies.** Downloads, clipboard managers and anything already pasted stay where they are.
+
+Found a vulnerability? [Report it privately](https://github.com/shivajreddy/openclipboard/security/advisories/new).
 
 ## Command line
 
-The command is `ocb`. From the extracted or built folder, use `.\ocb.exe` in PowerShell or `./ocb` on macOS and Linux.
-
 ```text
+ocb                    start and open the dashboard
+ocb --no-open          print the private link without opening a browser
+ocb --port=47382       use another port (1024–65535, default 47381)
+ocb --local            accept connections only from this computer
 ocb --help
-ocb --no-open --port=47382
-ocb --local
 ```
 
-`--no-open` prints the private link without starting a browser. `--port` accepts ports 1024–65535. `--local` accepts connections only from this computer.
+## If pairing fails
 
-## Build from source
+- Both devices must be on the same network. Guest Wi-Fi often keeps devices apart.
+- If the pairing window lists several addresses, try another one.
+- If your firewall asks, allow OpenClipboard on private networks.
 
-Run from the `openclipboard/` project root with Blood 0.0.23, Git and Clang. The first build fetches the pinned Blood packages. The dashboard libraries are already bundled; no Node runtime is required to use OpenClipboard.
+Still stuck? [Ask in Discussions](https://github.com/shivajreddy/openclipboard/discussions).
 
-**Windows x64:** install Visual Studio's Desktop development with C++ workload and Windows SDK. `blood.ps1` uses the project's `.tools/` compilers or those on PATH. Running the compiled app requires the Microsoft Visual C++ x64 runtime (`VCRUNTIME140.dll`).
+## Contributing
 
-```powershell
-.\blood.ps1 check
-.\blood.ps1 test
-.\blood.ps1 build --release --opt s -o ocb.exe
-.\ocb.exe
-```
+Bug reports, ideas and pull requests are welcome. The [contributor guide](.github/CONTRIBUTING.md) covers building from source, tests and how the code is laid out.
 
-`.\package.ps1` builds `ocb.exe` with the Windows icon and creates `dist/OpenClipboard-Windows-x64.zip`.
+If OpenClipboard is useful to you, a star helps other people find it.
 
-**macOS / Linux:** macOS needs Xcode Command Line Tools. On Linux, install `wl-clipboard` for Wayland or `xclip` for X11 if you want automatic text sync, and `xdg-open` for browser launch.
+## License
 
-```sh
-blood check
-blood test
-blood build --release --opt s -o ocb
-./ocb
-```
-
-For a loopback integration test after building, run `node smoke.mjs` (Node 22+). It starts two local processes on ports 47393 and 47395, simulates a browser client and shuts them down. Clipboard access stays disabled. To regenerate `web/vendor.js` after changing its two dependencies, run `npm ci` and `npm run bundle`.
-
-The network, pairing, history and sync logic are Blood. `native/` contains the Win32 and AppKit clipboard adapters. Linux runs the clipboard utilities with argument arrays and pipes. The HTML/CSS/JavaScript dashboard is served directly by the Blood executable.
-
-The original artwork is in `assets/openclipboard.png` and `assets/openclipboard_text.png`. The dashboard uses smaller copies in `web/openclipboard.png` and `web/wordmark.png`. Windows embeds `assets/openclipboard.ico`.
+[MIT](LICENSE). Bundled libraries are listed in [NOTICE.txt](NOTICE.txt).
