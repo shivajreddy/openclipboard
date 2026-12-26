@@ -1,0 +1,133 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  # Blood requires AVX2 by default. Downloads must also start on older PCs.
+  BLOOD_CPU: generic
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows-x64
+            os: windows-2025
+            blood: ./blood.ps1
+            archive: OpenClipboard-Windows-x64.zip
+            program: unpacked/ocb.exe
+          - name: macOS-arm64
+            os: macos-15
+            blood: blood
+            archive: OpenClipboard-macOS-arm64.tar.gz
+            program: unpacked/OpenClipboard/ocb
+          - name: Linux-x64
+            os: ubuntu-24.04
+            blood: blood
+            archive: OpenClipboard-Linux-x64.tar.gz
+            program: unpacked/OpenClipboard/ocb
+            display: xvfb-run -a
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Blood
+        if: runner.os != 'Windows'
+        uses: anomalyco/blood/.github/actions/setup-blood@f3fc22cb0beab5bef698feaf274a7d472deb61af # v0.0.23
+
+      - name: Install Blood (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          $version = (Select-String package.blood -Pattern 'toolchain: "(.+)"').Matches[0].Groups[1].Value
+          Invoke-WebRequest "https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install/install.ps1" -OutFile "$env:RUNNER_TEMP\install.ps1"
+          & "$env:RUNNER_TEMP\install.ps1" -Version $version -InstallRoot "$PWD\.tools\blood" -NoPathUpdate
+
+      - name: Fetch packages
+        run: ${{ matrix.blood }} pkg fetch
+
+      - name: Check
+        run: ${{ matrix.blood }} check
+
+      - name: Unit tests
+        run: ${{ matrix.blood }} test
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        run: ./package.ps1
+
+      - name: Package
+        if: runner.os != 'Windows'
+        run: |
+          blood build --release --opt s -o ocb
+          mkdir -p dist/OpenClipboard
+          cp -R ocb web README.md LICENSE NOTICE.txt ~/.blood/default/{UNICODE-LICENSE.txt,THIRD-PARTY-NOTICES.md} dist/OpenClipboard
+          tar -czf dist/${{ matrix.archive }} -C dist OpenClipboard
+
+      - name: Install clipboards (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y xclip xvfb wl-clipboard sway
+
+      - name: Test the download
+        env:
+          OCB_TEST_CLIPBOARD: 1
+        run: |
+          mkdir unpacked
+          tar -xf dist/${{ matrix.archive }} -C unpacked
+          ${{ matrix.display }} node tests/smoke.mjs ${{ matrix.program }}
+
+      - name: Test the download on Wayland
+        if: runner.os == 'Linux'
+        env:
+          OCB_TEST_CLIPBOARD: 1
+          WLR_BACKENDS: headless
+          WLR_LIBINPUT_NO_DEVICES: 1
+          WLR_RENDERER: pixman
+          XDG_RUNTIME_DIR: ${{ runner.temp }}
+        run: |
+          sway --config /dev/null &
+          timeout 20 sh -c 'until [ -S "$XDG_RUNTIME_DIR/wayland-1" ]; do sleep 1; done'
+          WAYLAND_DISPLAY=wayland-1 node tests/smoke.mjs ${{ matrix.program }}
+
+      - name: Verify the minified libraries
+        if: runner.os == 'Linux'
+        run: |
+          npm ci --ignore-scripts
+          npm run bundle
+          git diff --exit-code web/vendor.js
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.name }}
+          path: dist/${{ matrix.archive }}
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          grep -qF "version: \"$version\"" package.blood
+          grep -qF "\"ProductVersion\", \"$version\"" native/openclipboard.rc
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "OpenClipboard $version" --generate-notes

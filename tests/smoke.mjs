@@ -1,7 +1,9 @@
-// Run after building. Only talks to loopback, never to the system clipboard.
+// Run after building. Only talks to loopback. The system clipboard is left alone
+// unless OCB_TEST_CLIPBOARD is set, which overwrites it. CI does that on each platform.
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
+import { setTimeout as sleep } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import { gcm } from '../web/vendor.js';
 
@@ -19,7 +21,7 @@ async function start(port) {
   throw Error('Host did not start.');
 }
 const shutdown = () => processes.forEach(p => p.kill());
-const timeout = setTimeout(shutdown, 30000);
+const timeout = setTimeout(shutdown, 60000);
 function device(url, token) {
   const [id, secret] = token.split('.');
   const key = Buffer.from(secret, 'base64url');
@@ -40,6 +42,21 @@ function device(url, token) {
     assert(!value.error, `${op}: ${value.error}`);
     return value;
   };
+}
+function systemClipboard(text) {
+  const copy = text !== undefined;
+  const [command, ...args] = {
+    win32:['pwsh', '-NoProfile', '-Command', copy ? 'Set-Clipboard $env:OCB_TEXT'
+      : '[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-Clipboard -Raw'],
+    darwin:[copy ? 'pbcopy' : 'pbpaste'],
+    linux:process.env.WAYLAND_DISPLAY ? [copy ? 'wl-copy' : 'wl-paste']
+      : ['xclip', '-selection', 'clipboard', copy ? '-in' : '-out']
+  }[process.platform];
+  // The Linux tools keep running to serve the copy, so waiting for their output would hang.
+  const result = spawnSync(command, args, {input:text, encoding:'utf8', timeout:15000,
+    stdio:['pipe', copy ? 'ignore' : 'pipe', 'ignore'], env:{...process.env, LC_ALL:'en_US.UTF-8', OCB_TEXT:text ?? ''}});
+  assert.equal(result.status, 0, `${command}: ${result.error?.message ?? 'failed'}`);
+  return result.stdout?.trimEnd();
 }
 try {
   const help = spawnSync(program, ['--help'], {encoding:'utf8', timeout:5000});
@@ -106,6 +123,26 @@ try {
   assert.equal((await peer.api('list')).items[0].preview, 'local only');
   await peer.api('stop');
   assert.equal((await peer.done)[0], 0);
+  if (process.env.OCB_TEST_CLIPBOARD) {
+    systemClipboard('private until sync is on');
+    await local('send', {enabled:true});
+    await local('receive', {enabled:true});
+    await sleep(2000);
+    await phone('add', {kind:'text'}, Buffer.from('from phone é🌍'));
+    assert.equal(systemClipboard(), 'from phone é🌍');
+    await sleep(2000);
+    assert.equal((await local('list')).items.at(-1).source, 1, 'received text was sent back');
+    systemClipboard('from desktop é🌍');
+    let copied;
+    for (let i = 0; i < 25 && copied?.source !== 0; i++) {
+      await sleep(200);
+      copied = (await local('list')).items.at(-1);
+    }
+    assert.equal(copied.preview, 'from desktop é🌍');
+    const previews = (await phone('list')).items.map(item => item.preview);
+    assert(!previews.includes('private until sync is on'), 'sent text copied before sync was on');
+    console.log('System clipboard passed: both directions, no echo, nothing sent early.');
+  }
   await local('remove', {id:1});
   await phone('list', {}, undefined, 401);
   await local('stop');
