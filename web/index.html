@@ -3,28 +3,32 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="theme-color" content="#087c61">
-  <title>Relay · Shared clipboard</title>
-  <link rel="icon" href="/icon.svg">
+  <meta name="theme-color" content="#3e51d9">
+  <title>OpenClipboard · Shared clipboard</title>
+  <link rel="icon" type="image/png" href="/openclipboard.png">
+  <link rel="apple-touch-icon" href="/openclipboard.png">
   <link rel="stylesheet" href="/style.css">
   <script type="module" src="/app.js"></script>
 </head>
 <body>
   <header>
     <div class="wrap bar">
-      <div class="logo"><img src="/icon.svg" alt="" width="36" height="36">Relay</div>
+      <div class="logo">
+        <img src="/openclipboard.png" alt="" width="44" height="44">
+        <img class="wordmark" src="/wordmark.png" alt="OpenClipboard" width="170" height="25">
+      </div>
       <div class="controls" id="controls" hidden>
         <span id="status" role="status">Connecting</span>
         <button id="pause" class="line host"><i data-icon="pause"></i>Pause</button>
         <button id="help" class="icon" aria-label="Help and shortcuts" title="Help and shortcuts"><i data-icon="help"></i></button>
-        <button id="stop" class="icon danger" aria-label="Stop Relay" title="Stop Relay"><i data-icon="power"></i></button>
+        <button id="stop" class="icon danger" aria-label="Stop OpenClipboard" title="Stop OpenClipboard"><i data-icon="power"></i></button>
       </div>
     </div>
   </header>
   <main class="wrap">
     <section id="gate" class="card">
-      <img src="/icon.svg" width="52" height="52" alt="">
-      <h1 id="gateTitle">Opening Relay…</h1>
+      <img src="/openclipboard.png" width="64" height="64" alt="">
+      <h1 id="gateTitle">Starting OpenClipboard…</h1>
       <p id="gateText" role="status"></p>
       <form id="join" hidden>
         <label for="deviceName">Device name</label>
@@ -64,7 +68,7 @@
             <button id="all" aria-pressed="true">History <span id="count">0</span></button>
             <button id="pinned" aria-pressed="false"><i data-icon="pin"></i>Pinned</button>
           </nav>
-          <label class="search"><i data-icon="search"></i><input id="query" type="search" aria-label="Search history" placeholder="Search history"></label>
+          <label class="search"><i data-icon="search"></i><input id="query" type="search" aria-label="Search history" placeholder="Search"></label>
           <button id="clear" class="icon host" title="Clear unpinned history" aria-label="Clear unpinned history" disabled><i data-icon="trash"></i></button>
         </div>
         <div id="history"></div>
@@ -84,26 +88,22 @@
       <aside>
         <section id="welcome" class="card host">
           <svg class="scene" viewBox="0 0 300 140" fill="none" aria-hidden="true">
-            <ellipse cx="145" cy="113" rx="111" ry="13" fill="#40866f" opacity=".1"/>
-            <path d="M52 68C12 28 108 1 156 31S270 21 263 81" stroke="#46a78a" stroke-width="1.7" stroke-dasharray="4 6" stroke-linecap="round"/>
-            <g stroke="#155440" stroke-width="2" stroke-linejoin="round">
-              <path d="M54 106V54q0-7 7-7h96q7 0 7 7v52" fill="#e6fcf2"/>
-              <rect x="60" y="53" width="98" height="53" rx="3" fill="#a2e2c6" stroke="none"/>
-              <path d="M42 102h134q0 9-10 9H52q-10 0-10-9Z" fill="#fbfffd"/>
-              <path d="M96 102q0 4 4 4h18q4 0 4-4" fill="#e6fcf2"/>
+            <ellipse cx="145" cy="113" rx="111" ry="13" fill="#415bba" opacity=".1"/>
+            <path d="M52 68C12 28 108 1 156 31S270 21 263 81" stroke="#438fcf" stroke-width="1.7" stroke-dasharray="4 6" stroke-linecap="round"/>
+            <g stroke="#28408b" stroke-width="2" stroke-linejoin="round">
+              <path d="M54 106V54q0-7 7-7h96q7 0 7 7v52" fill="#edf2ff"/>
+              <rect x="60" y="53" width="98" height="53" rx="3" fill="#adc8ff" stroke="none"/>
+              <path d="M42 102h134q0 9-10 9H52q-10 0-10-9Z" fill="#fff"/>
+              <path d="M96 102q0 4 4 4h18q4 0 4-4" fill="#edf2ff"/>
               <g transform="rotate(9 219 76)">
-                <rect x="197" y="36" width="48" height="80" rx="9" fill="#f7fff9"/>
-                <rect x="201" y="40" width="40" height="72" rx="6" fill="#81cfb3" stroke="none"/>
+                <rect x="197" y="36" width="48" height="80" rx="9" fill="#f7fbff"/>
+                <rect x="201" y="40" width="40" height="72" rx="6" fill="#86d9ef" stroke="none"/>
                 <path d="M216 44h10m-10 63h10" stroke-linecap="round"/>
                 <rect x="207" y="61" width="28" height="26" rx="4" fill="#fff" stroke="none"/>
-                <path d="m212 74 6 5 11-11" stroke="#087c61" stroke-width="3" stroke-linecap="round"/>
+                <path d="m212 74 6 5 11-11" stroke="#324ed3" stroke-width="3" stroke-linecap="round"/>
               </g>
-              <g transform="rotate(-9 127 53)">
-                <rect x="103" y="24" width="50" height="59" rx="7" fill="#fafffd"/>
-                <rect x="117" y="19" width="22" height="10" rx="4" fill="#ffcd75"/>
-                <path d="M114 44h27m-27 10h27m-27 10h16" stroke-linecap="round" stroke="#5da48b" stroke-width="3"/>
-              </g>
-              <path d="M164 59h24m-7-7 7 7-7 7m10 9h-19m7 7-7-7 7-7" stroke-linecap="round" stroke-width="2.6"/>
+              <image href="/openclipboard.png" x="91" y="13" width="72" height="72" transform="rotate(-9 127 49)"/>
+              <path d="M164 59h24m-7-7 7 7-7 7m10 9h-19m7 7-7-7 7-7" stroke="var(--brand)" stroke-linecap="round" stroke-width="2.6"/>
             </g>
             <path d="m78 17 2 7 7 2-7 2-2 7-2-7-7-2 7-2Zm182 71 2 6 6 2-6 2-2 6-2-6-6-2 6-2Z" fill="#e7a83c"/>
           </svg>

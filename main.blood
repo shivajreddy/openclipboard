@@ -1,4 +1,4 @@
-namespace relay
+namespace openclipboard
 
 priv const PORT: u16 = 47381
 
@@ -7,7 +7,7 @@ priv fn asset(root: str, name: str, mime: str) -> http.Response needs { std.sys.
     http.Response.bytes(200, move data).with_content_type(mime)
 }
 
-priv layer Relay(state: view std.sync.Mutex<Board>, move root: str): http.App
+priv layer OpenClipboard(state: view std.sync.Mutex<Board>, move root: str): http.App
     needs { std.sys.Random, std.sys.Fs, std.sys.Clock, Desktop, http.Client } {
     fn routes(mut r: http.RouterBuilder) fails { http.RouteConflict } {
         r.add(.Get, "/", 1)?
@@ -15,7 +15,8 @@ priv layer Relay(state: view std.sync.Mutex<Board>, move root: str): http.App
         r.add(.Get, "/app.js", 3)?
         r.add(.Get, "/vendor.js", 4)?
         r.add(.Post, "/sync", 5)?
-        r.add(.Get, "/icon.svg", 6)?
+        r.add(.Get, "/openclipboard.png", 6)?
+        r.add(.Get, "/wordmark.png", 7)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
@@ -30,10 +31,11 @@ priv layer Relay(state: view std.sync.Mutex<Board>, move root: str): http.App
                 if req.header("origin") is .Some(origin) && origin != "http://$host" {
                     return http.Response.empty(403)
                 }
-                let id = std.num.parse_u64(req.header("x-relay-device") ?? "") ?? return http.Response.empty(401)
+                let id = std.num.parse_u64(req.header(DEVICE_HEADER) ?? "") ?? return http.Response.empty(401)
                 state.with { mut b => exchange(mut b, id, req.body_bytes()) }
             }
-            6 => asset(root, "icon.svg", "image/svg+xml")
+            6 => asset(root, "openclipboard.png", "image/png")
+            7 => asset(root, "wordmark.png", "image/png")
             _ => http.Response.empty(404)
         }
         response.with_header("Cache-Control", "no-store")
@@ -83,19 +85,24 @@ pub fn main() -> u8 fails { std.sys.IoError, std.os.Errno } {
                 }
                 port = n.to_u16()
             } else {
-                std.sys.Stdio.eprintln("Relay [--local] [--no-open] [--port=47381]")
-                return if arg == "--help" { 0 } else { 2 }
+                let usage = "OpenClipboard\nUsage: ocb [--local] [--no-open] [--port=$PORT] [--help]"
+                if arg == "--help" {
+                    std.sys.Stdio.write_out("$usage\n")?
+                    return 0
+                }
+                std.sys.Stdio.eprintln(usage)
+                return 2
             }
         }
         let path = std.sys.Process.self_path()?
         let root = std.path.join(std.path.parent(path) ?? ".", "web")
         if !std.sys.Fs.exists(std.path.join(root, "index.html"))? {
-            std.sys.Stdio.eprintln("Keep the web folder next to Relay.")
+            std.sys.Stdio.eprintln("Keep the web folder next to the OpenClipboard executable.")
             return 1
         }
         let addr = if local { http.LOOPBACK } else { http.ANY_ADDR }
         let listener = http.listen_on(addr, port) ?? {
-            std.sys.Stdio.eprintln("Cannot listen on port $port. Close the other Relay window or use --port=47382.")
+            std.sys.Stdio.eprintln("Cannot listen on port $port. Close the other OpenClipboard window or choose another port with ocb --port=NUMBER.")
             return 1
         }
         defer std.sys.Net.close_quiet(move listener)
@@ -107,7 +114,7 @@ pub fn main() -> u8 fails { std.sys.IoError, std.os.Errno } {
             addresses: if local { [] } else { addresses(port) }
         })
         defer { let _ = state.into_inner() }
-        std.sys.Stdio.write_out("Relay is running. Stop from the dashboard or press Ctrl+C.\n")?
+        std.sys.Stdio.write_out("OpenClipboard is running. Stop from the dashboard or press Ctrl+C.\n")?
         std.sys.Stdio.write_out("Private dashboard: $url\n")?
         if open && !launch(url) { std.sys.Stdio.eprintln("Open the private link above in your browser.") }
         let options = http.ServeOptions {
@@ -115,11 +122,11 @@ pub fn main() -> u8 fails { std.sys.IoError, std.os.Errno } {
             max_conns: MAX_DEVICES * 4, tick_ms: .Some(if std.os.target() is .Linux { 600 } else { 160 }), drain_ms: 400
             config: http.Config { queue_at_cap: true, max_body: MAX_ITEM + 4125, idle_ms: 20_000, read_progress_ms: 10_000 }
         }
-        provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }), Relay(state, move root) } {
+        provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }), OpenClipboard(state, move root) } {
             try {
                 http.serve_on(listener, options, { _ => state.with { mut b => tick(mut b) } })?
             } catch {
-                std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("Relay stopped: $kind"); return 1 }
+                std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("OpenClipboard stopped: $kind"); return 1 }
                 _ => { std.sys.Stdio.eprintln("Could not register HTTP routes."); return 1 }
             }
         }

@@ -2,10 +2,10 @@
 #include <windows.h>
 #include <stdint.h>
 
-uint64_t relay_change(void) { return GetClipboardSequenceNumber(); }
+uint64_t ocb_change(void) { return GetClipboardSequenceNumber(); }
 
 // Return the required UTF-8 buffer length without exposing an OS-owned pointer.
-int64_t relay_read(char *out, size_t capacity) {
+int64_t ocb_read(char *out, size_t capacity) {
     if (!OpenClipboard(NULL)) return -1;
     int n = 0;
     if (IsClipboardFormatAvailable(CF_UNICODETEXT) &&
@@ -30,7 +30,7 @@ int64_t relay_read(char *out, size_t capacity) {
     return n;
 }
 
-int relay_write(const char *text, size_t length) {
+int ocb_write(const char *text, size_t length) {
     if (!length || length > 1048576) return 0;
     int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, (int)length, NULL, 0);
     if (!n) return 0;
@@ -41,7 +41,7 @@ int relay_write(const char *text, size_t length) {
     int converted = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, (int)length, s, n);
     s[n] = 0;
     GlobalUnlock(mem);
-    HWND owner = CreateWindowExW(0, L"STATIC", L"Relay", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, NULL, NULL);
+    HWND owner = CreateWindowExW(0, L"STATIC", L"OpenClipboard", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, NULL, NULL);
     int ok = 0;
     if (converted == n && owner && OpenClipboard(owner)) {
         ok = EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, mem) != NULL;

@@ -1,14 +1,14 @@
-namespace relay
+namespace openclipboard
 
 priv const MAX_AUTO: u64 = 1024 * 1024
 
 priv extern service Native {
     @target(os: "windows", os: "macos")
-    fn change() -> u64 = "relay_change"
+    fn change() -> u64 = "ocb_change"
     @target(os: "windows", os: "macos")
-    fn read(mut data: [u8]) -> i64 = "relay_read"
+    fn read(mut data: [u8]) -> i64 = "ocb_read"
     @target(os: "windows", os: "macos")
-    fn write(data: [u8]) -> i32 = "relay_write"
+    fn write(data: [u8]) -> i32 = "ocb_write"
 }
 
 priv service Desktop {
@@ -107,7 +107,7 @@ priv fn capture(mut bridge: Bridge) -> Option<Vec<u8>> needs { Desktop } {
     let fresh = bridge.last.is_some() && bridge.last != .Some(change)
     bridge.last = .Some(change)
     bridge.warning = ""
-    if !fresh || data.is_empty() || relay_link(data) { return .None }
+    if !fresh || data.is_empty() || private_link(data) { return .None }
     if !std.bytes.is_valid_utf8(data) || std.bytes.find_byte_opt(data, 0).is_some() { return .None }
     .Some(move data)
 }

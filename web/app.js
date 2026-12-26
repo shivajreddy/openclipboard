@@ -73,6 +73,7 @@ function confirmAction(title, text, label, action, danger = false) {
 }
 
 const encoder = new TextEncoder(), decoder = new TextDecoder();
+const requestAAD = encoder.encode('openclipboard/1');
 const MAX = 16 * 1024 * 1024;
 const validToken = /^\d{1,12}\.[A-Za-z0-9_-]{22}$/;
 const privateLink = /\/#\d+\.[\w-]{22}/;
@@ -102,9 +103,9 @@ function call(op, fields = {}, data = new Uint8Array()) {
     const packet = new Uint8Array(header.length + data.length);
     packet.set(header); packet.set(data, header.length);
     const nonce = crypto.getRandomValues(new Uint8Array(12));
-    const sealed = await crypt('encrypt', nonce, encoder.encode('relay/1'), packet);
+    const sealed = await crypt('encrypt', nonce, requestAAD, packet);
     const response = await fetch('/sync', {
-      method:'POST', headers:{'X-Relay-Device': String(me)}, body:new Blob([nonce, sealed]),
+      method:'POST', headers:{'X-OpenClipboard-Device': String(me)}, body:new Blob([nonce, sealed]),
       signal:AbortSignal.timeout(30000), redirect:'error'
     });
     if (!response.ok) {
@@ -140,7 +141,7 @@ function gate(title, message, form) {
   $('backLocal').hidden = true;
 }
 function forget(title, message, form) {
-  sessionStorage.removeItem('relay');
+  sessionStorage.removeItem('openclipboard');
   key = webKey = state = undefined;
   $('dialog').close();
   $('history').replaceChildren();
@@ -153,7 +154,7 @@ function forget(title, message, form) {
   gate(title, message, form);
 }
 function connect(token) {
-  sessionStorage.setItem('relay', token);
+  sessionStorage.setItem('openclipboard', token);
   credentials(token);
   active = true;
   refresh(true);
@@ -211,7 +212,7 @@ async function refresh(full = false) {
     status(state.paused ? 'Paused' : 'Sharing on', state.paused ? 'Sharing is paused. Resume to send and receive items.' : '');
   } catch (err) {
     if (!active) return;
-    if (err.status === 401) return forget('Session ended', 'Start Relay again or use a new invitation from the host.', 'enter');
+    if (err.status === 401) return forget('Session ended', 'Start OpenClipboard again or use a new invitation from the host.', 'enter');
     if ([410,423,502].includes(err.status)) {
       if (state) $('dialog').close();
       state = undefined;
@@ -223,7 +224,7 @@ async function refresh(full = false) {
       $('join').hidden = $('enter').hidden = $('app').hidden = true;
     } else if (!state) {
       $('gateTitle').textContent = 'Reconnecting…';
-      $('gateText').textContent = 'Check that Relay is running and both devices are on the same network.';
+      $('gateText').textContent = 'Check that OpenClipboard is running and both devices are on the same network.';
     }
     status('Offline', 'Host is offline. Reconnecting…');
   } finally {
@@ -275,7 +276,7 @@ function devices() {
   $('autoCopy').checked = state.receive;
   $('warning').hidden = !state.warning;
   $('warning').textContent = state.warning;
-  $('stop').title = me ? 'Leave clipboard' : 'Stop Relay';
+  $('stop').title = me ? 'Leave clipboard' : 'Stop OpenClipboard';
   $('stop').setAttribute('aria-label', $('stop').title);
 }
 function rename(name) {
@@ -293,7 +294,7 @@ function rename(name) {
 }
 async function pair() {
   if (!state.addresses.length) {
-    modal('Connect to Wi-Fi', [el('p', 'No private network address found. Connect to Wi-Fi, then restart Relay without --local. You can also use a private VPN.')]);
+    modal('Connect to Wi-Fi', [el('p', 'No private network address found. Connect to Wi-Fi, then restart OpenClipboard without --local. You can also use a private VPN.')]);
     return;
   }
   const {invite} = await call('invite');
@@ -344,15 +345,15 @@ $('link').onclick = () => {
 };
 $('backLocal').onclick = $('unlink').onclick = () => run(async () => {
   const result = await call('disconnect');
-  if (!result.notified) sessionStorage.setItem('left', 'true');
+  if (!result.notified) sessionStorage.setItem('openclipboard.left', 'true');
   location.reload();
 });
 $('pause').onclick = () => run(() => change('pause', {enabled:!state.paused}));
-$('stop').onclick = () => confirmAction(me ? 'Leave this clipboard?' : 'Stop Relay?',
-  me ? 'You’ll need a new invite to reconnect.' : state?.peer ? 'This computer will disconnect. Your local session will be erased.' : 'All devices will disconnect. History and pins will be erased. Open Relay again to start a new session.',
-  me ? 'Leave' : 'Stop Relay', async () => {
+$('stop').onclick = () => confirmAction(me ? 'Leave this clipboard?' : 'Stop OpenClipboard?',
+  me ? 'You’ll need a new invite to reconnect.' : state?.peer ? 'This computer will disconnect. Your local session will be erased.' : 'All devices will disconnect. History and pins will be erased.',
+  me ? 'Leave' : 'Stop OpenClipboard', async () => {
     await call(me ? 'leave' : 'stop');
-    forget(me ? 'Disconnected' : 'Relay stopped', me ? 'Use a new invitation to reconnect.' : 'Open Relay again to start a new session.', me ? 'enter' : null);
+    forget(me ? 'Disconnected' : 'OpenClipboard stopped', me ? 'Use a new invitation to reconnect.' : 'Run OpenClipboard again to start a new session.', me ? 'enter' : null);
   }, true);
 $('clear').onclick = () => confirmAction('Clear history?', 'Remove unpinned items for everyone. Pinned items will stay.', 'Clear history', () => change('clear'), true);
 for (const [id, op] of [['autoSend','send'], ['autoCopy','receive']]) {
@@ -366,11 +367,11 @@ for (const [id, op] of [['autoSend','send'], ['autoCopy','receive']]) {
       'Enable', () => change(op, {enabled}));
   };
 }
-$('help').onclick = () => modal('Using Relay', [
+$('help').onclick = () => modal('Using OpenClipboard', [
   el('h3','Share'), el('p','Pair devices on trusted Wi-Fi. Type or paste text, paste a screenshot, or attach files up to 16 MiB each. Press Ctrl/⌘ + Enter to send.'),
   el('h3','Paste'), el('p','Choose Copy, then paste into your app. Tap an item to preview or save it. Mobile browsers may require a long press to copy or save images.'),
   el('h3','Find'), el('p','Press / to search previews, file names or devices. Pin items to keep them when history fills up (64 items or 64 MiB).'),
-  el('h3','Privacy'), el('p','The host holds history in memory until you stop Relay. Closing this tab leaves the host running. Use only trusted networks: the app loads over HTTP, and clipboard transfers use experimental Blood encryption. Avoid sensitive items.')
+  el('h3','Privacy'), el('p','The host holds history in memory until you stop OpenClipboard. Closing this tab leaves the host running. Use only trusted networks: the app loads over HTTP, and clipboard transfers use experimental Blood encryption. Avoid sensitive items.')
 ]);
 
 const formats = {text:'Text', rich:'Rich text', code:'Code', link:'Link', color:'Color', image:'Image', file:'File', rtf:'RTF'};
@@ -423,7 +424,7 @@ $('draft').oninput = () => {
 function insert(text, html) {
   if (busy || !active || !state || state.paused) return;
   if (privateLink.test(text) || privateLink.test(html)) {
-    return toast('Keep Relay links private. Use Join another clipboard for invitations.');
+    return toast('Keep OpenClipboard links private. Use Join another clipboard for invitations.');
   }
   rich = $('draft').value ? '' : html;
   $('draft').value += text;
@@ -496,7 +497,7 @@ $('composer').onsubmit = async e => {
   $('send').textContent = 'Sending…';
   try {
     const text = $('draft').value;
-    if (privateLink.test(text) || privateLink.test(rich)) throw Error('Keep Relay links private.');
+    if (privateLink.test(text) || privateLink.test(rich)) throw Error('Keep OpenClipboard links private.');
     const data = encoder.encode(rich ? text + '\0' + rich : text);
     const keep = files.concat(state.items.filter(c => c.pinned));
     if (text) keep.push({size:data.length});
@@ -658,9 +659,10 @@ $('pinned').onclick = () => { pinnedOnly = true; render(); };
 $('query').oninput = render;
 const fragment = location.hash.slice(1);
 history.replaceState(null, '', '/');
-if (!fragment && sessionStorage.getItem('relay')) connect(sessionStorage.getItem('relay'));
+const saved = sessionStorage.getItem('openclipboard');
+if (!fragment && saved) connect(saved);
 else begin(fragment);
-if (sessionStorage.getItem('left')) {
-  sessionStorage.removeItem('left');
+if (sessionStorage.getItem('openclipboard.left')) {
+  sessionStorage.removeItem('openclipboard.left');
   toast('Disconnected locally. The host may still list this device.');
 }

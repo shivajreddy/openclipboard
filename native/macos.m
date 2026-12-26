@@ -1,10 +1,10 @@
 #import <AppKit/AppKit.h>
 
-uint64_t relay_change(void) {
+uint64_t ocb_change(void) {
     @autoreleasepool { return (uint64_t)[NSPasteboard generalPasteboard].changeCount; }
 }
 
-int64_t relay_read(void *out, size_t capacity) {
+int64_t ocb_read(void *out, size_t capacity) {
     @autoreleasepool {
         NSPasteboard *p = [NSPasteboard generalPasteboard];
         if ([p availableTypeFromArray:@[@"org.nspasteboard.ConcealedType",
@@ -15,7 +15,7 @@ int64_t relay_read(void *out, size_t capacity) {
     }
 }
 
-int relay_write(const void *text, size_t length) {
+int ocb_write(const void *text, size_t length) {
     @autoreleasepool {
         NSString *s = [[NSString alloc] initWithBytes:text length:length encoding:NSUTF8StringEncoding];
         if (!s) return 0;

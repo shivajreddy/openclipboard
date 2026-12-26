@@ -1,4 +1,4 @@
-namespace relay
+namespace openclipboard
 
 priv const MAX_ITEM: u64 = 16 * 1024 * 1024
 priv const MAX_HISTORY: u64 = 64 * 1024 * 1024

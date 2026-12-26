@@ -8,5 +8,6 @@ node_modules/
 *.exp
 *.o
 *.obj
-/relay
+/ocb
+/openclipboard
 /dist/

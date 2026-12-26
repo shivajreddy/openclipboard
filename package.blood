@@ -1,10 +1,10 @@
 Package {
-    name: "relay"
+    name: "openclipboard"
     version: "0.1.0"
-    entry: "relay.main"
+    entry: "openclipboard.main"
     toolchain: "0.0.23"
     ffi: Ffi {
-        symbols: ["relay_change", "relay_read", "relay_write"]
+        symbols: ["ocb_change", "ocb_read", "ocb_write"]
         windows: Link { c_sources: ["native/windows.c"], libs: ["user32"] }
         macos: Link { c_sources: ["native/macos.m"], frameworks: ["AppKit"] }
     }

@@ -1,6 +1,8 @@
-namespace relay
+namespace openclipboard
 
 priv const MAX_DEVICES: u64 = 16
+priv const DEVICE_HEADER: str = "X-OpenClipboard-Device"
+priv const REQUEST_AAD: str = "openclipboard/1"
 
 @derive(std.Json)
 priv struct Device {
@@ -68,7 +70,7 @@ priv fn secret(id: u64, key: [u8]) -> str {
 }
 
 // The console prefix, surrounding text or HTML can hide a link inside a larger copy.
-priv fn relay_link(data: [u8]) -> bool {
+priv fn private_link(data: [u8]) -> bool {
     let i = 0u64
     while i < data.len() {
         let marker = std.bytes.find(data, i, data.len(), "/#")
@@ -187,7 +189,7 @@ priv fn exchange(mut b: Board, id: u64, wire: [u8]) -> http.Response
     let key = if pending { b.invite.clone() } else { b.members[index].key.clone() }
     let nonce = wire[..12]
     let clear = std.bytes.Bytes.new()
-    std.crypto.aes_gcm_open(key, nonce, "relay/1", wire[12..], mut clear) ?? return http.Response.empty(401)
+    std.crypto.aes_gcm_open(key, nonce, REQUEST_AAD, wire[12..], mut clear) ?? return http.Response.empty(401)
     let bytes = clear.view_of()
     let end = bytes.find_byte(0, bytes.len(), '\n')
     if end == bytes.len() || end > 4096 { return http.Response.empty(400) }
@@ -202,8 +204,8 @@ priv fn exchange(mut b: Board, id: u64, wire: [u8]) -> http.Response
     // Local and linked histories reuse item IDs. A stale tab must not act on the other history.
     if id == 0 && cmd.generation != 0 && cmd.generation != b.generation { return http.Response.empty(412) }
     let data = bytes[end + 1..]
-    if cmd.op == "add" && text_kind(cmd.kind) && relay_link(data) {
-        return reply(key, nonce, failure("Keep Relay links private."))
+    if cmd.op == "add" && text_kind(cmd.kind) && private_link(data) {
+        return reply(key, nonce, failure("Keep OpenClipboard links private."))
     }
     if id == 0 && cmd.op == "connect" { return reply(key, nonce, connect_peer(mut b, cmd.name)) }
     if b.peer.id != 0 {

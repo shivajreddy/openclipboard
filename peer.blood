@@ -1,4 +1,4 @@
-namespace relay
+namespace openclipboard
 
 // A desktop joining another host uses the same encrypted API as a browser.
 priv struct Peer {
@@ -46,8 +46,8 @@ priv fn request(mut peer: Peer, move cmd: Command, data: [u8]) -> std.bytes.Byte
     let iv = std.sys.Random.bytes(12) ?? fail RemoteError {}
     let wire = std.bytes.Bytes.with_capacity(payload.len() + 28)
     wire.push_bytes(iv)
-    std.crypto.aes_gcm_seal(peer.key, iv, "relay/1", payload, mut wire) ?? fail RemoteError {}
-    let req = http.ClientRequest.post(peer.url).with_header("X-Relay-Device", "${peer.id}") ?? fail RemoteError {}
+    std.crypto.aes_gcm_seal(peer.key, iv, REQUEST_AAD, payload, mut wire) ?? fail RemoteError {}
+    let req = http.ClientRequest.post(peer.url).with_header(DEVICE_HEADER, "${peer.id}") ?? fail RemoteError {}
     let result = http.Client.execute(req.with_bytes_body(wire.into_vec())
         .with_max_response_bytes(MAX_ITEM + 28)
         .with_timeout(http.ClientTimeout { connect_ms: 1000, total_ms: if cmd.op == "get" || cmd.op == "add" { 15_000 } else { 2000 } })) ?? fail RemoteError {}
@@ -66,7 +66,7 @@ priv fn connect_peer(mut b: Board, link: str) -> str needs { http.Client, std.sy
     if b.members.len() != 1 || b.paused || b.peer.id != 0 {
         return failure("Disconnect other devices and resume sharing before joining.")
     }
-    let .Some(peer) = invitation(link) else { return failure("Paste a full Relay invitation link.") }
+    let .Some(peer) = invitation(link) else { return failure("Paste a full OpenClipboard invitation link.") }
     if peer.id == b.next && peer.key == b.invite { return failure("You cannot join your own invitation.") }
     let cmd = Command { op: "join", name: "Desktop", seq: 0 }
     let response = request(mut peer, cmd, "") ?? return failure("Check the Wi-Fi connection and use a fresh invite.")

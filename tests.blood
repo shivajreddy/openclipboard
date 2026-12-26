@@ -1,4 +1,4 @@
-namespace relay
+namespace openclipboard
 
 priv layer FakeDesktop: Desktop {
     fn change() -> u64 { 7 }
@@ -50,13 +50,13 @@ test "reject invalid labels and preserve UTF-8 boundaries" {
     assert preview_of(cmd, "no").is_none()
 }
 
-test "Relay links stay private inside longer clipboard text and HTML" {
+test "OpenClipboard links stay private inside longer clipboard text and HTML" {
     let token = secret(0, Vec.filled<u8>(16, 23))
     let text = ""
     for _ in 0..300 { text.push("x") }
-    assert relay_link("$text\nPrivate dashboard: http://127.0.0.1:47381/#$token\n")
-    assert relay_link("plain\x00<a href=\"http://10.0.0.1:47381/#$token\">link</a>")
-    assert !relay_link("http://example.org/#section /#1.short /#")
+    assert private_link("$text\nPrivate dashboard: http://127.0.0.1:47381/#$token\n")
+    assert private_link("plain\x00<a href=\"http://10.0.0.1:47381/#$token\">link</a>")
+    assert !private_link("http://example.org/#section /#1.short /#")
 }
 
 test "auto-copy only writes incoming text" {
@@ -92,7 +92,7 @@ test "expired invites cannot read history or join" {
         let iv = Vec.filled<u8>(12, 5)
         let wire = std.bytes.Bytes.new()
         wire.push_bytes(iv)
-        std.crypto.aes_gcm_seal(b.invite, iv, "relay/1", "{\"op\":\"join\",\"seq\":1,\"name\":\"Test\"}\n", mut wire)?
+        std.crypto.aes_gcm_seal(b.invite, iv, REQUEST_AAD, "{\"op\":\"join\",\"seq\":1,\"name\":\"Test\"}\n", mut wire)?
         std.sys.Clock.sleep(std.time.millis(300_001))
         assert exchange(mut b, 2, wire).status == 401
         assert b.members.len() == 2
@@ -140,7 +140,7 @@ test "a paused host gets only a status check from a send-only desktop" {
         assert requests.len() == 1
         let .Bytes { data } = requests[0].body else { assert false; return }
         let clear = std.bytes.Bytes.new()
-        std.crypto.aes_gcm_open(b.peer.key, data[..12], "relay/1", data[12..], mut clear)?
+        std.crypto.aes_gcm_open(b.peer.key, data[..12], REQUEST_AAD, data[12..], mut clear)?
         let text = clear.into_str()?
         assert text.contains("latest") && !text.contains("private")
         assert b.bridge.last.is_none()
@@ -169,7 +169,7 @@ test "authenticated requests enforce replay, pause and removal" {
         let iv: Vec<u8> = Vec.filled<u8>(12, 42)
         let wire = std.bytes.Bytes.new()
         wire.push_bytes(iv)
-        std.crypto.aes_gcm_seal(b.members[1].key, iv, "relay/1", "{\"op\":\"list\",\"seq\":1}\n", mut wire)?
+        std.crypto.aes_gcm_seal(b.members[1].key, iv, REQUEST_AAD, "{\"op\":\"list\",\"seq\":1}\n", mut wire)?
         assert exchange(mut b, 0, wire).status == 401
         assert exchange(mut b, 1, wire).status == 200
         assert exchange(mut b, 1, wire).status == 409

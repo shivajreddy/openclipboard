@@ -1,4 +1,4 @@
-Relay includes software distributed under the MIT License:
+OpenClipboard includes software distributed under the MIT License:
 
 Blood (runtime, standard library and packages)
 Copyright (c) 2026 Anomaly

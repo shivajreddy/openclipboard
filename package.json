@@ -1,4 +1,5 @@
 {
+  "name": "openclipboard",
   "private": true,
   "type": "module",
   "scripts": {

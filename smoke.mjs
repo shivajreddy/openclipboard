@@ -1,11 +1,11 @@
 // Run after building. Only talks to loopback, never to the system clipboard.
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 import assert from 'node:assert/strict';
 import { gcm } from './web/vendor.js';
 
-const program = process.argv[2] || (process.platform === 'win32' ? 'Relay.exe' : './relay');
+const program = process.argv[2] || (process.platform === 'win32' ? './ocb.exe' : './ocb');
 const processes = [];
 async function start(port) {
   const host = spawn(program, ['--no-open', '--local', `--port=${port}`], {stdio:['ignore','pipe','inherit']});
@@ -27,9 +27,9 @@ function device(url, token) {
   return async (op, fields = {}, data = Buffer.alloc(0), status = 200) => {
     const header = JSON.stringify({op, seq:++seq, ...fields}) + '\n';
     const iv = crypto.getRandomValues(new Uint8Array(12));
-    const sealed = gcm(key, iv, Buffer.from('relay/1')).encrypt(Buffer.concat([Buffer.from(header),data]));
+    const sealed = gcm(key, iv, Buffer.from('openclipboard/1')).encrypt(Buffer.concat([Buffer.from(header),data]));
     const result = await fetch(url.origin + '/sync', {
-      method:'POST', headers:{'X-Relay-Device':id}, body:Buffer.concat([iv,sealed])
+      method:'POST', headers:{'X-OpenClipboard-Device':id}, body:Buffer.concat([iv,sealed])
     });
     assert.equal(result.status, status, `${op} status ${result.status}`);
     if (status !== 200) return;
@@ -42,8 +42,19 @@ function device(url, token) {
   };
 }
 try {
+  const help = spawnSync(program, ['--help'], {encoding:'utf8', timeout:5000});
+  assert.equal(help.status, 0, help.error?.message);
+  assert.match(help.stdout, /OpenClipboard\s+Usage: ocb /);
   const {url, done, api:local} = await start(47393);
-  const assets = ['/style.css', '/app.js', '/icon.svg'];
+  const page = await (await fetch(url.origin)).text();
+  assert.match(page, /<title>OpenClipboard/);
+  for (const path of ['/openclipboard.png', '/wordmark.png']) {
+    assert(page.includes(`src="${path}"`));
+    const image = await fetch(url.origin + path);
+    assert.equal(image.headers.get('content-type'), 'image/png');
+    assert.equal(Buffer.from(await image.arrayBuffer()).readUInt32BE(), 0x89504e47);
+  }
+  const assets = ['/style.css', '/app.js', '/openclipboard.png'];
   await Promise.all(Array.from({length:16}, () => assets).flat().map(async path => {
     const response = await fetch(url.origin + path);
     assert.equal(response.status, 200);
@@ -99,7 +110,7 @@ try {
   await phone('list', {}, undefined, 401);
   await local('stop');
   assert.equal((await done)[0], 0);
-  console.log('Two desktop processes and a browser client passed.');
+  console.log('OpenClipboard passed: command help, dashboard, two desktops and a browser client.');
 } finally {
   clearTimeout(timeout);
   shutdown();
