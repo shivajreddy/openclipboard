@@ -1,0 +1,225 @@
+namespace relay
+
+priv const MAX_DEVICES: u64 = 16
+
+@derive(std.Json)
+priv struct Device {
+    id: u64
+    name: str
+    seen: i64
+}
+
+priv struct Member {
+    device: Device
+    key: Vec<u8>
+    seq: u64 = 0
+}
+
+priv struct Board {
+    members: Vec<Member>
+    addresses: Vec<str>
+    invite: Vec<u8> = []
+    expires: u64 = 0
+    next: u64 = 1
+    version: u64 = 1
+    generation: u64 = 1
+    history: History = History {}
+    paused: bool = false
+    stopped: bool = false
+    bridge: Bridge = Bridge {}
+    peer: Peer = Peer {}
+}
+
+@derive(std.Json)
+priv struct Snapshot {
+    version: u64
+    generation: u64 = 0
+    items: Vec<Info> = []
+    devices: Vec<Device> = []
+    addresses: Vec<str> = []
+    paused: bool
+    send: bool = false
+    receive: bool = false
+    warning: str = ""
+    used: u64
+    peer: u64 = 0
+}
+
+priv fn dashboard(b: Board, move snap: Snapshot) -> str {
+    snap.generation = b.generation
+    snap.peer = b.peer.id
+    snap.addresses = if b.peer.id == 0 { b.addresses.clone() } else { [] }
+    snap.send = b.bridge.send
+    snap.receive = b.bridge.receive
+    snap.warning = b.bridge.warning.clone()
+    std.json.encode(snap)
+}
+
+priv fn snapshot(b: Board, admin: bool) -> str {
+    let view_data = Snapshot { version: b.version, paused: b.paused, used: b.history.used }
+    for clip in b.history.items { view_data.items.push(clip.info.clone()) }
+    for member in b.members { view_data.devices.push(member.device.clone()) }
+    if admin { return dashboard(b, move view_data) }
+    std.json.encode(view_data)
+}
+
+priv fn secret(id: u64, key: [u8]) -> str {
+    "$id.${std.enc.base64_str(key, .UrlNoPad)}"
+}
+
+// The console prefix, surrounding text or HTML can hide a link inside a larger copy.
+priv fn relay_link(data: [u8]) -> bool {
+    let i = 0u64
+    while i < data.len() {
+        let marker = std.bytes.find(data, i, data.len(), "/#")
+        if marker == data.len() { break }
+        i = marker + 2
+        while i < data.len() && data[i] >= '0' && data[i] <= '9' { i += 1 }
+        if i > marker + 2 && i + 23 <= data.len() && data[i] == '.' &&
+            (try std.enc.base64_decode_vec(data[i + 1..i + 23], .UrlNoPad)).is_ok() { return true }
+    }
+    false
+}
+
+priv fn failure(message: str) -> str {
+    "{\"error\":${std.json.encode(message)}}"
+}
+
+priv fn invite_device(mut b: Board) -> str needs { std.sys.Random, std.sys.Clock } {
+    if b.members.len() >= MAX_DEVICES { return failure("Remove a device first. The limit is $MAX_DEVICES.") }
+    b.invite = std.sys.Random.bytes(16) ?? return failure("Could not generate an invitation.")
+    b.expires = std.sys.Clock.now() + 300_000_000_000
+    "{\"invite\":\"${secret(b.next, b.invite)}\"}"
+}
+
+priv fn join(mut b: Board, cmd: Command, now: i64) -> str needs { std.sys.Random } {
+    if cmd.op != "join" || cmd.name.len() > 64 || !label_valid(cmd.name) {
+        return failure("Enter a device name.")
+    }
+    let key = std.sys.Random.bytes(16) ?? return failure("Could not create a device key.")
+    let id = b.next
+    let token = secret(id, key)
+    b.invite.clear()
+    b.next += 1
+    b.members.push(Member { device: Device { id, name: cmd.name.clone(), seen: now }, key })
+    b.version += 1
+    "{\"token\":\"$token\"}"
+}
+
+priv fn apply(mut b: Board, cmd: Command, data: [u8], index: u64, now: i64) -> str
+    needs { std.sys.Random, std.sys.Clock, Desktop } {
+    let admin = index == 0
+    let id = b.members[index].device.id
+    if cmd.op == "latest" { return latest(b.history, cmd.id, id) }
+    if cmd.op == "list" {
+        if cmd.id == b.version { return "{\"same\":true}" }
+        return snapshot(b, admin)
+    }
+    if cmd.op == "add" {
+        if b.paused { return failure("Resume sharing before sending.") }
+        let err = add_clip(mut b.history, cmd, data, id, b.members[index].device.name, now)
+        if !err.is_empty() { return failure(err) }
+        if !admin && b.bridge.receive && text_kind(cmd.kind) {
+            write_clip(mut b.bridge, plain(data))
+        }
+    } else if cmd.op == "rename" {
+        if cmd.name.len() > 64 || !label_valid(cmd.name) { return failure("Use a shorter device name.") }
+        b.members[index].device.name = cmd.name.clone()
+    } else if cmd.op == "pin" || cmd.op == "delete" {
+        let .Some(i) = std.slice.find_index(b.history.items, { c => c.info.id == cmd.id }) else {
+            return failure("That item is no longer available.")
+        }
+        if cmd.op == "pin" {
+            b.history.items[i].info.pinned = cmd.enabled
+        } else if admin || b.history.items[i].info.source == id {
+            drop_at(mut b.history, i)
+        } else { return failure("Only the sender or host can delete this item.") }
+    } else if cmd.op == "leave" && !admin {
+        let _ = b.members.remove(index) ?? return failure("Device unavailable.")
+    } else if !admin {
+        return failure("Only the host can do that.")
+    } else if cmd.op == "invite" && !b.paused {
+        return invite_device(mut b)
+    } else if cmd.op == "cancel" {
+        if !cmd.name.is_empty() && cmd.name != secret(b.next, b.invite) { return "{}" }
+        b.invite.clear()
+    } else if cmd.op == "remove" && cmd.id != 0 {
+        b.members.retain { m => m.device.id != cmd.id }
+    } else if cmd.op == "clear" {
+        clear_unpinned(mut b.history)
+    } else if cmd.op == "pause" {
+        b.paused = cmd.enabled
+        b.invite.clear()
+        reset_bridge(mut b.bridge)
+    } else if cmd.op == "send" || cmd.op == "receive" {
+        if cmd.op == "send" {
+            b.bridge.send = cmd.enabled
+            reset_bridge(mut b.bridge)
+        } else {
+            b.bridge.receive = cmd.enabled
+            b.peer.cursor = 0
+            b.bridge.warning = ""
+        }
+    } else if cmd.op == "stop" {
+        b.stopped = true
+    } else {
+        return failure("Unavailable command.")
+    }
+    b.version += 1
+    "{}"
+}
+
+// Bind each reply to the request nonce; requests use a separate AAD domain.
+priv fn reply(key: [u8], nonce: [u8], data: [u8]) -> http.Response needs { std.sys.Random } {
+    let iv = std.sys.Random.bytes(12) ?? return http.Response.empty(500)
+    let out = std.bytes.Bytes.with_capacity(data.len() + 28)
+    out.push_bytes(iv)
+    std.crypto.aes_gcm_seal(key, iv, nonce, data, mut out) ?? return http.Response.empty(500)
+    http.Response.bytes(200, out.into_vec())
+}
+
+priv fn exchange(mut b: Board, id: u64, wire: [u8]) -> http.Response
+    needs { std.sys.Clock, std.sys.Random, Desktop, http.Client } {
+    if b.stopped || wire.len() < 28 { return http.Response.empty(401) }
+    let pending = id == b.next && !b.invite.is_empty() && std.sys.Clock.now() < b.expires
+    let index = std.slice.find_index(b.members, { m => m.device.id == id }) ?? b.members.len()
+    if !pending && index >= b.members.len() { return http.Response.empty(401) }
+    let key = if pending { b.invite.clone() } else { b.members[index].key.clone() }
+    let nonce = wire[..12]
+    let clear = std.bytes.Bytes.new()
+    std.crypto.aes_gcm_open(key, nonce, "relay/1", wire[12..], mut clear) ?? return http.Response.empty(401)
+    let bytes = clear.view_of()
+    let end = bytes.find_byte(0, bytes.len(), '\n')
+    if end == bytes.len() || end > 4096 { return http.Response.empty(400) }
+    let head = std.text.from_utf8_slice(bytes[..end]) ?? return http.Response.empty(400)
+    let cmd = std.json.decode<Command>(head) ?? return http.Response.empty(400)
+    let now = std.sys.Clock.wall().ns / 1_000_000
+    if pending { return reply(key, nonce, join(mut b, cmd, now)) }
+    if cmd.seq <= b.members[index].seq { return http.Response.empty(409) }
+    b.members[index].seq = cmd.seq
+    b.members[index].device.seen = now
+    if b.paused && id != 0 && cmd.op != "leave" { return http.Response.empty(423) }
+    // Local and linked histories reuse item IDs. A stale tab must not act on the other history.
+    if id == 0 && cmd.generation != 0 && cmd.generation != b.generation { return http.Response.empty(412) }
+    let data = bytes[end + 1..]
+    if cmd.op == "add" && text_kind(cmd.kind) && relay_link(data) {
+        return reply(key, nonce, failure("Keep Relay links private."))
+    }
+    if id == 0 && cmd.op == "connect" { return reply(key, nonce, connect_peer(mut b, cmd.name)) }
+    if b.peer.id != 0 {
+        if id != 0 { return http.Response.empty(403) }
+        if cmd.op == "disconnect" || cmd.op == "stop" {
+            let notified = disconnect(mut b)
+            if cmd.op == "disconnect" { return reply(key, nonce, "{\"notified\":$notified}") }
+        } else if cmd.op != "send" && cmd.op != "receive" {
+            return forward(mut b, cmd, data, key, nonce)
+        }
+    }
+    if cmd.op == "get" {
+        for clip in b.history.items {
+            if clip.info.id == cmd.id { return reply(key, nonce, clip.data) }
+        }
+        return http.Response.empty(404)
+    }
+    reply(key, nonce, apply(mut b, cmd, data, index, now))
+}

@@ -1,0 +1,162 @@
+namespace relay
+
+// A desktop joining another host uses the same encrypted API as a browser.
+priv struct Peer {
+    url: str = ""
+    id: u64 = 0
+    key: Vec<u8> = []
+    seq: u64 = 0
+    cursor: u64 = 0
+    poll_at: u64 = 0
+}
+
+priv fn private_ip(ip: std.sys.Ipv4Addr) -> bool {
+    let a = ip.octets()
+    a[0] == 10 || (a[0] == 192 && a[1] == 168) ||
+        (a[0] == 172 && a[1] >= 16 && a[1] <= 31) ||
+        (a[0] == 100 && a[1] >= 64 && a[1] <= 127)
+}
+
+priv fn invitation(link: str) -> Option<Peer> {
+    if !link.starts_with("http://") || link.len() > 128 { return .None }
+    let parts = link[7..].clone().split("/#")
+    if parts.len() != 2 { return .None }
+    let addr = std.sys.SocketAddr.parse(parts[0]) ?? return .None
+    let .V4 { ip, port } = addr else { return .None }
+    if port < 1024 || (!private_ip(ip) && ip != std.sys.Ipv4Addr.LOCALHOST) { return .None }
+    let token = parts[1].split(".")
+    if token.len() != 2 { return .None }
+    let id = std.num.parse_u64(token[0]) ?? return .None
+    let key = std.enc.base64_decode_vec(token[1], .UrlNoPad) ?? return .None
+    if id == 0 || key.len() != 16 { return .None }
+    .Some(Peer { url: "http://${addr.text()}/sync", id, key })
+}
+
+@derive(Copy)
+priv struct RemoteError { status: u16 = 502 }
+
+priv fn request(mut peer: Peer, move cmd: Command, data: [u8]) -> std.bytes.Bytes
+    needs { http.Client, std.sys.Random } fails { RemoteError } {
+    peer.seq += 1
+    cmd.seq = peer.seq
+    let payload = std.bytes.Bytes.with_capacity(data.len() + 256)
+    payload.push_str(std.json.encode(cmd))
+    payload.push_byte('\n')
+    payload.push_bytes(data)
+    let iv = std.sys.Random.bytes(12) ?? fail RemoteError {}
+    let wire = std.bytes.Bytes.with_capacity(payload.len() + 28)
+    wire.push_bytes(iv)
+    std.crypto.aes_gcm_seal(peer.key, iv, "relay/1", payload, mut wire) ?? fail RemoteError {}
+    let req = http.ClientRequest.post(peer.url).with_header("X-Relay-Device", "${peer.id}") ?? fail RemoteError {}
+    let result = http.Client.execute(req.with_bytes_body(wire.into_vec())
+        .with_max_response_bytes(MAX_ITEM + 28)
+        .with_timeout(http.ClientTimeout { connect_ms: 1000, total_ms: if cmd.op == "get" || cmd.op == "add" { 15_000 } else { 2000 } })) ?? fail RemoteError {}
+    if result.status != 200 { fail RemoteError { status: result.status } }
+    let bytes = result.body.view_of()
+    if bytes.len() < 28 { fail RemoteError {} }
+    let plain = std.bytes.Bytes.new()
+    std.crypto.aes_gcm_open(peer.key, bytes[..12], iv, bytes[12..], mut plain) ?? fail RemoteError {}
+    plain
+}
+
+@derive(std.Json)
+priv struct Joined { token: str }
+
+priv fn connect_peer(mut b: Board, link: str) -> str needs { http.Client, std.sys.Random } {
+    if b.members.len() != 1 || b.paused || b.peer.id != 0 {
+        return failure("Disconnect other devices and resume sharing before joining.")
+    }
+    let .Some(peer) = invitation(link) else { return failure("Paste a full Relay invitation link.") }
+    if peer.id == b.next && peer.key == b.invite { return failure("You cannot join your own invitation.") }
+    let cmd = Command { op: "join", name: "Desktop", seq: 0 }
+    let response = request(mut peer, cmd, "") ?? return failure("Check the Wi-Fi connection and use a fresh invite.")
+    let result = std.json.decode<Joined>(response.to_str() ?? "") ?? return failure("Pairing failed.")
+    let parts = result.token.split(".")
+    if parts.len() != 2 || (std.num.parse_u64(parts[0]) ?? 0) != peer.id { return failure("Invalid pairing reply.") }
+    let key = std.enc.base64_decode_vec(parts[1], .UrlNoPad) ?? return failure("Invalid key.")
+    if key.len() != 16 { return failure("Invalid key.") }
+    b.peer = Peer { id: peer.id, key, url: peer.url.clone() }
+    b.invite.clear()
+    b.bridge = Bridge {}
+    b.generation += 1
+    b.version += 1
+    "{}"
+}
+
+priv fn disconnect(mut b: Board) -> bool needs { http.Client, std.sys.Random } {
+    let notified = (try request(mut b.peer, Command { op: "leave", seq: 0 }, "")).is_ok()
+    b.peer = Peer {}
+    b.bridge = Bridge {}
+    b.generation += 1
+    b.version += 1
+    notified
+}
+
+priv fn forward(mut b: Board, cmd: Command, data: [u8], key: [u8], nonce: [u8]) -> http.Response
+    needs { http.Client, std.sys.Random } {
+    if cmd.op != "list" && cmd.op != "get" && cmd.op != "pin" && cmd.op != "delete" &&
+        cmd.op != "add" && cmd.op != "rename" {
+        return reply(key, nonce, failure("This action is only available on the host."))
+    }
+    let response = try { request(mut b.peer, cmd.clone(), data)? } catch {
+        RemoteError { status } => {
+            if status == 401 || status == 423 { reset_bridge(mut b.bridge) }
+            if status == 401 { b.bridge = Bridge {} }
+            return http.Response.empty(if status == 401 { 410 } else if status == 423 || status == 404 { status } else { 502 })
+        }
+    }
+    if cmd.op == "list" && std.bytes.cmp(response, "{\"same\":true}") != .Equal {
+        let text = response.into_str() ?? return http.Response.empty(502)
+        let snap = std.json.decode<Snapshot>(text) ?? return http.Response.empty(502)
+        return reply(key, nonce, dashboard(b, move snap))
+    }
+    reply(key, nonce, response)
+}
+
+@derive(std.Json)
+priv struct Update {
+    cursor: u64
+    text: str = ""
+}
+
+priv fn latest(h: History, since: u64, device: u64) -> str {
+    let update = Update { cursor: h.next }
+    if since > 0 && since < h.next {
+        let i = h.items.len()
+        while i > 0 {
+            i -= 1
+            let item: view Clip = h.items[i]
+            if item.info.id < since { break }
+            if !text_kind(item.info.kind) { continue }
+            let text = plain(item.data)
+            if text.len() > MAX_AUTO { continue }
+            if item.info.source != device { update.text = std.text.from_utf8_slice(text) ?? "" }
+            break
+        }
+    }
+    std.json.encode(update)
+}
+
+priv fn sync_peer(mut b: Board) needs { http.Client, Desktop, std.sys.Random, std.sys.Clock } fails { RemoteError } {
+    let now = std.sys.Clock.now()
+    if now < b.peer.poll_at { return }
+    b.peer.poll_at = now + 320_000_000
+    let incoming = ""
+    if b.bridge.receive {
+        let cmd = Command { op: "latest", seq: 0, id: b.peer.cursor }
+        let response = request(mut b.peer, cmd, "")?
+        let change = std.json.decode<Update>(response.into_str() ?? "") ?? fail RemoteError {}
+        b.peer.cursor = change.cursor
+        incoming = move change.text
+    }
+    // A new local copy takes priority over an incoming update in the same poll.
+    if capture(mut b.bridge) is .Some(text) {
+        if !b.bridge.receive {
+            // Check for pause or removal before sending clipboard bytes in send-only mode.
+            let _ = request(mut b.peer, Command { op: "latest", seq: 0 }, "")?
+        }
+        let cmd = Command { op: "add", seq: 0, kind: "text" }
+        let result = request(mut b.peer, cmd, text)?
+        if std.bytes.cmp(result, "{}") != .Equal { b.bridge.warning = "Could not share the latest copy. Check the host’s history." }
+    } else if !incoming.is_empty() { write_clip(mut b.bridge, incoming) }
+}

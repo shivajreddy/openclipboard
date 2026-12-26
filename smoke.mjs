@@ -1,0 +1,106 @@
+// Run after building. Only talks to loopback, never to the system clipboard.
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { createInterface } from 'node:readline';
+import assert from 'node:assert/strict';
+import { gcm } from './web/vendor.js';
+
+const program = process.argv[2] || (process.platform === 'win32' ? 'Relay.exe' : './relay');
+const processes = [];
+async function start(port) {
+  const host = spawn(program, ['--no-open', '--local', `--port=${port}`], {stdio:['ignore','pipe','inherit']});
+  processes.push(host);
+  const done = once(host, 'exit');
+  for await (const line of createInterface({input:host.stdout})) {
+    if (!line.startsWith('Private dashboard: ')) continue;
+    const url = new URL(line.slice(19));
+    return {url, done, api:device(url, url.hash.slice(1))};
+  }
+  throw Error('Host did not start.');
+}
+const shutdown = () => processes.forEach(p => p.kill());
+const timeout = setTimeout(shutdown, 30000);
+function device(url, token) {
+  const [id, secret] = token.split('.');
+  const key = Buffer.from(secret, 'base64url');
+  let seq = 0;
+  return async (op, fields = {}, data = Buffer.alloc(0), status = 200) => {
+    const header = JSON.stringify({op, seq:++seq, ...fields}) + '\n';
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const sealed = gcm(key, iv, Buffer.from('relay/1')).encrypt(Buffer.concat([Buffer.from(header),data]));
+    const result = await fetch(url.origin + '/sync', {
+      method:'POST', headers:{'X-Relay-Device':id}, body:Buffer.concat([iv,sealed])
+    });
+    assert.equal(result.status, status, `${op} status ${result.status}`);
+    if (status !== 200) return;
+    const body = Buffer.from(await result.arrayBuffer());
+    const plain = Buffer.from(gcm(key,body.subarray(0,12),iv).decrypt(body.subarray(12)));
+    if (op === 'get') return plain;
+    const value = JSON.parse(plain);
+    assert(!value.error, `${op}: ${value.error}`);
+    return value;
+  };
+}
+try {
+  const {url, done, api:local} = await start(47393);
+  const assets = ['/style.css', '/app.js', '/icon.svg'];
+  await Promise.all(Array.from({length:16}, () => assets).flat().map(async path => {
+    const response = await fetch(url.origin + path);
+    assert.equal(response.status, 200);
+    assert((await response.arrayBuffer()).byteLength > 0);
+  }));
+  const own = (await local('invite')).invite;
+  await assert.rejects(local('connect', {name:`${url.origin}/#${own}`}), /own invitation/);
+  assert.equal((await local('list')).devices.length, 1);
+  const line = `Private dashboard: ${url.href}`;
+  await assert.rejects(local('add', {kind:'text'}, Buffer.from(line)), /links private/);
+  const cancelled = (await local('invite')).invite;
+  await local('cancel', {name:cancelled});
+  await device(url, cancelled)('join', {name:'Expired'}, undefined, 401);
+  const invite = device(url, (await local('invite')).invite);
+  await local('cancel', {name:own});
+  const phone = device(url, (await invite('join', {name:'Phone'})).token);
+  await invite('join', {name:'Duplicate'}, undefined, 401);
+  const peer = await start(47395);
+  await peer.api('add', {kind:'text'}, Buffer.from('local only'));
+  const before = await peer.api('list');
+  await peer.api('connect', {name:`${url.origin}/#${(await local('invite')).invite}`});
+  await peer.api('list', {id:before.version, generation:before.generation}, undefined, 412);
+  const linked = await peer.api('list');
+  assert.equal(linked.peer, 2);
+  await peer.api('add', {kind:'text', generation:before.generation}, Buffer.from('stale draft'), 412);
+  const bytes = Buffer.alloc(1024 * 1024 + 5, 0xff);
+  bytes[1] = 0;
+  await local('add', {kind:'file', name:'clip.dat'}, bytes);
+  assert.deepEqual(await phone('get', {id:1}), bytes);
+  assert.deepEqual(await peer.api('get', {id:1}), bytes);
+  const rich = Buffer.from('Café 🌍\0<b>Café 🌍</b>');
+  await phone('add', {kind:'rich'}, rich);
+  assert.deepEqual(await local('get', {id:2}), rich);
+  await local('pin', {id:2, enabled:true});
+  await local('clear');
+  const list = await phone('list');
+  assert.equal(list.items.length, 1);
+  assert.equal(list.items[0].preview, 'Café 🌍');
+  assert.equal(list.items[0].pinned, true);
+  await local('pause', {enabled:true});
+  await phone('get', {id:2}, undefined, 423);
+  await peer.api('list', {}, undefined, 423);
+  await local('pause', {enabled:false});
+  await peer.api('add', {kind:'text'}, Buffer.from('desktop'));
+  assert.equal((await phone('latest', {id:3})).text, 'desktop');
+  assert.equal((await local('list')).items[1].source, 2);
+  await peer.api('disconnect');
+  await peer.api('delete', {id:1, generation:linked.generation}, undefined, 412);
+  assert.equal((await peer.api('list')).items[0].preview, 'local only');
+  await peer.api('stop');
+  assert.equal((await peer.done)[0], 0);
+  await local('remove', {id:1});
+  await phone('list', {}, undefined, 401);
+  await local('stop');
+  assert.equal((await done)[0], 0);
+  console.log('Two desktop processes and a browser client passed.');
+} finally {
+  clearTimeout(timeout);
+  shutdown();
+}

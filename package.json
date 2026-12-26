@@ -1,0 +1,12 @@
+{
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "bundle": "esbuild vendor.js --bundle --format=esm --minify --legal-comments=inline --outfile=web/vendor.js"
+  },
+  "devDependencies": {
+    "@noble/ciphers": "2.5.0",
+    "esbuild": "0.28.2",
+    "qrcode-generator": "2.0.4"
+  }
+}

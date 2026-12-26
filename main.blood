@@ -1,0 +1,128 @@
+namespace relay
+
+priv const PORT: u16 = 47381
+
+priv fn asset(root: str, name: str, mime: str) -> http.Response needs { std.sys.Fs } {
+    let data = std.sys.Fs.read(std.path.join(root, name)) ?? return http.Response.empty(404)
+    http.Response.bytes(200, move data).with_content_type(mime)
+}
+
+priv layer Relay(state: view std.sync.Mutex<Board>, move root: str): http.App
+    needs { std.sys.Random, std.sys.Fs, std.sys.Clock, Desktop, http.Client } {
+    fn routes(mut r: http.RouterBuilder) fails { http.RouteConflict } {
+        r.add(.Get, "/", 1)?
+        r.add(.Get, "/style.css", 2)?
+        r.add(.Get, "/app.js", 3)?
+        r.add(.Get, "/vendor.js", 4)?
+        r.add(.Post, "/sync", 5)?
+        r.add(.Get, "/icon.svg", 6)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(response) { return response }
+        let response = match req.route_id {
+            1 => asset(root, "index.html", "text/html; charset=utf-8")
+            2 => asset(root, "style.css", "text/css; charset=utf-8")
+            3 => asset(root, "app.js", "text/javascript; charset=utf-8")
+            4 => asset(root, "vendor.js", "text/javascript; charset=utf-8")
+            5 => {
+                let host = req.header("host") ?? ""
+                if req.header("origin") is .Some(origin) && origin != "http://$host" {
+                    return http.Response.empty(403)
+                }
+                let id = std.num.parse_u64(req.header("x-relay-device") ?? "") ?? return http.Response.empty(401)
+                state.with { mut b => exchange(mut b, id, req.body_bytes()) }
+            }
+            6 => asset(root, "icon.svg", "image/svg+xml")
+            _ => http.Response.empty(404)
+        }
+        response.with_header("Cache-Control", "no-store")
+            .with_header("Referrer-Policy", "no-referrer")
+            .with_header("X-Content-Type-Options", "nosniff")
+            .with_header("Content-Security-Policy", "default-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'; img-src 'self' blob: data:")
+    }
+}
+
+priv fn addresses(port: u16) -> Vec<str> needs { std.sys.Net } {
+    let all: Vec<str> = []
+    let ips = std.sys.Net.local_addrs() ?? return all
+    for ip in ips {
+        if private_ip(ip) {
+            all.push("${ip.text()}:$port")
+        }
+    }
+    all
+}
+
+priv fn launch(url: str) -> bool needs { std.sys.Process } {
+    let cmd = match std.os.target() {
+        .Windows => std.sys.argv_command(["rundll32.exe", "url.dll,FileProtocolHandler", url.clone()])
+        .MacOs => std.sys.argv_command(["open", url.clone()])
+        _ => std.sys.argv_command(["xdg-open", url.clone()])
+    }
+    cmd.timeout_ns = 5_000_000_000
+    cmd.stdout = .Null
+    cmd.stderr = .Null
+    (try std.sys.Process.run_status(cmd)) is .Ok(result) && result.status is .Code { code: 0 }
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, std.os.Errno } {
+    provide { std.sys.Host, Native, SystemClipboard } {
+        let args = std.os.args()
+        let port = PORT
+        let local = false
+        let open = true
+        for arg in args {
+            if arg == "--local" { local = true }
+            else if arg == "--no-open" { open = false }
+            else if arg.starts_with("--port=") {
+                let n = std.num.parse_u64(arg[7..]) ?? 0
+                if n < 1024 || n > 65535 {
+                    std.sys.Stdio.eprintln("Choose a port from 1024 to 65535.")
+                    return 2
+                }
+                port = n.to_u16()
+            } else {
+                std.sys.Stdio.eprintln("Relay [--local] [--no-open] [--port=47381]")
+                return if arg == "--help" { 0 } else { 2 }
+            }
+        }
+        let path = std.sys.Process.self_path()?
+        let root = std.path.join(std.path.parent(path) ?? ".", "web")
+        if !std.sys.Fs.exists(std.path.join(root, "index.html"))? {
+            std.sys.Stdio.eprintln("Keep the web folder next to Relay.")
+            return 1
+        }
+        let addr = if local { http.LOOPBACK } else { http.ANY_ADDR }
+        let listener = http.listen_on(addr, port) ?? {
+            std.sys.Stdio.eprintln("Cannot listen on port $port. Close the other Relay window or use --port=47382.")
+            return 1
+        }
+        defer std.sys.Net.close_quiet(move listener)
+        let key = std.sys.Random.bytes(16)?
+        let url = "http://127.0.0.1:$port/#${secret(0, key)}"
+        let host = Device { id: 0, name: "Host computer", seen: std.sys.Clock.wall().ns / 1_000_000 }
+        let state = std.sync.Mutex.new(Board {
+            members: [Member { device: host, key }]
+            addresses: if local { [] } else { addresses(port) }
+        })
+        defer { let _ = state.into_inner() }
+        std.sys.Stdio.write_out("Relay is running. Stop from the dashboard or press Ctrl+C.\n")?
+        std.sys.Stdio.write_out("Private dashboard: $url\n")?
+        if open && !launch(url) { std.sys.Stdio.eprintln("Open the private link above in your browser.") }
+        let options = http.ServeOptions {
+            // Browsers fetch dashboard assets in parallel and keep the connections open.
+            max_conns: MAX_DEVICES * 4, tick_ms: .Some(if std.os.target() is .Linux { 600 } else { 160 }), drain_ms: 400
+            config: http.Config { queue_at_cap: true, max_body: MAX_ITEM + 4125, idle_ms: 20_000, read_progress_ms: 10_000 }
+        }
+        provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }), Relay(state, move root) } {
+            try {
+                http.serve_on(listener, options, { _ => state.with { mut b => tick(mut b) } })?
+            } catch {
+                std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("Relay stopped: $kind"); return 1 }
+                _ => { std.sys.Stdio.eprintln("Could not register HTTP routes."); return 1 }
+            }
+        }
+        0
+    }
+}

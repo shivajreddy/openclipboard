@@ -1,0 +1,12 @@
+.blood/
+/.tools/
+node_modules/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+/relay
+/dist/

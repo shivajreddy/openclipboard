@@ -1,0 +1,120 @@
+namespace relay
+
+priv const MAX_ITEM: u64 = 16 * 1024 * 1024
+priv const MAX_HISTORY: u64 = 64 * 1024 * 1024
+priv const MAX_ITEMS: u64 = 64
+
+@derive(std.Json)
+priv struct Command {
+    op: str
+    seq: u64
+    generation: u64 = 0
+    id: u64 = 0
+    name: str = ""
+    kind: str = ""
+    mime: str = ""
+    enabled: bool = false
+}
+
+@derive(std.Json)
+priv struct Info {
+    id: u64
+    source: u64
+    from_name: str
+    kind: str
+    name: str
+    mime: str
+    preview: str
+    size: u64
+    created: i64
+    pinned: bool = false
+}
+
+priv struct Clip {
+    info: Info
+    data: Vec<u8>
+}
+
+priv struct History {
+    items: Vec<Clip> = []
+    used: u64 = 0
+    next: u64 = 1
+}
+
+priv fn text_kind(kind: str) -> bool {
+    kind == "text" || kind == "link" || kind == "code" || kind == "color" || kind == "rich"
+}
+
+priv fn plain(data: [u8]) -> [u8] from { data } {
+    data[..data.find_byte(0, data.len(), 0)]
+}
+
+priv fn label_valid(name: str) -> bool {
+    if name.is_empty() || name.len() > 512 || name == "." || name == ".." { return false }
+    for c in name.chars() {
+        if c < 32 || c == 127 || c == 47 || c == 92 || (c >= 0x202a && c <= 0x202e) { return false }
+    }
+    true
+}
+
+priv fn preview_of(cmd: Command, data: [u8]) -> Option<str> {
+    if data.len() > MAX_ITEM || cmd.mime.len() > 120 { return .None }
+    if !text_kind(cmd.kind) {
+        if cmd.kind != "file" && cmd.kind != "image" && cmd.kind != "rtf" { return .None }
+        if !label_valid(cmd.name) { return .None }
+        return .Some(cmd.name.clone())
+    }
+    if !cmd.name.is_empty() { return .None }
+    let text = plain(data)
+    if text.is_empty() { return .None }
+    if cmd.kind == "rich" {
+        let html = text.len() + 1
+        if html >= data.len() || data.find_byte(html, data.len(), 0) != data.len() { return .None }
+    } else if text.len() != data.len() { return .None }
+    std.bytes.validate_utf8(data) ?? return .None
+    let end = std.num.min(text.len(), 640)
+    while end < text.len() && (text[end] & 0xc0) == 0x80 { end -= 1 }
+    .Some(std.text.from_utf8_slice(text[..end]) ?? return .None)
+}
+
+priv fn drop_at(mut h: History, i: u64) {
+    let clip = h.items.remove(i) ?? return
+    h.used -= clip.info.size
+}
+
+// Check pinned capacity first: a rejected upload must never evict other clips.
+priv fn add_clip(mut h: History, cmd: Command, data: [u8], source: u64, from_name: str, now: i64) -> str {
+    let .Some(preview) = preview_of(cmd, data) else { return "Unsupported format, filename or size." }
+    let pinned = 0u64
+    let reserved = 0u64
+    for clip in h.items {
+        if clip.info.pinned {
+            pinned += 1
+            reserved += clip.info.size
+        }
+    }
+    if pinned == MAX_ITEMS || reserved + data.len() > MAX_HISTORY {
+        return "History is full. Unpin an item to make room."
+    }
+    while h.items.len() >= MAX_ITEMS || h.used + data.len() > MAX_HISTORY {
+        let i = 0u64
+        while h.items[i].info.pinned { i += 1 }
+        drop_at(mut h, i)
+    }
+    let info = Info {
+        id: h.next, source, from_name: from_name.clone(), kind: cmd.kind.clone(),
+        name: cmd.name.clone(), mime: cmd.mime.clone(), preview, size: data.len(), created: now
+    }
+    h.items.push(Clip { info, data: std.slice.to_vec(data) })
+    h.next += 1
+    h.used += data.len()
+    ""
+}
+
+priv fn clear_unpinned(mut h: History) {
+    let i = h.items.len()
+    while i > 0 {
+        i -= 1
+        if !h.items[i].info.pinned { drop_at(mut h, i) }
+    }
+}

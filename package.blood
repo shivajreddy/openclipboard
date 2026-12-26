@@ -1,0 +1,19 @@
+Package {
+    name: "relay"
+    version: "0.1.0"
+    entry: "relay.main"
+    toolchain: "0.0.23"
+    ffi: Ffi {
+        symbols: ["relay_change", "relay_read", "relay_write"]
+        windows: Link { c_sources: ["native/windows.c"], libs: ["user32"] }
+        macos: Link { c_sources: ["native/macos.m"], frameworks: ["AppKit"] }
+    }
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+}

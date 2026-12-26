@@ -1,0 +1,138 @@
+namespace relay
+
+priv const MAX_AUTO: u64 = 1024 * 1024
+
+priv extern service Native {
+    @target(os: "windows", os: "macos")
+    fn change() -> u64 = "relay_change"
+    @target(os: "windows", os: "macos")
+    fn read(mut data: [u8]) -> i64 = "relay_read"
+    @target(os: "windows", os: "macos")
+    fn write(data: [u8]) -> i32 = "relay_write"
+}
+
+priv service Desktop {
+    fn change() -> u64
+    fn read() -> Option<Vec<u8>>
+    fn write(data: [u8]) -> bool
+}
+
+priv fn linux_command(copy: bool) -> std.sys.Command needs { std.sys.Env } {
+    let cmd = if std.sys.Env.var("WAYLAND_DISPLAY").is_some() {
+        if copy { std.sys.argv_command(["wl-copy", "--type", "text/plain;charset=utf-8"]) }
+        else { std.sys.argv_command(["wl-paste", "-n", "--type", "text"]) }
+    } else {
+        std.sys.argv_command(["xclip", "-selection", "clipboard", if copy { "-in" } else { "-out" }])
+    }
+    cmd.timeout_ns = 750_000_000
+    if copy {
+        cmd.stdout = .Null
+        cmd.stderr = .Null
+    }
+    cmd
+}
+
+priv layer SystemClipboard: Desktop needs { Native, std.sys.Process, std.sys.Env } {
+    fn change() -> u64 {
+        if std.os.target() is .Linux { return 0 }
+        Native.change()
+    }
+    fn read() -> Option<Vec<u8>> {
+        if std.os.target() is .Linux {
+            let result = std.sys.run_bytes(linux_command(false), MAX_AUTO) ?? return .None
+            if result.truncated || result.timed_out { return .None }
+            if result.status is .Code { code: 0 } { return .Some(move result.stdout) }
+            return .Some([])
+        }
+        let data = Vec.filled<u8>(4096, 0)
+        let n = Native.read(mut data.view_of_mut())
+        if n < 0 { return .None }
+        if n.to_u64() > MAX_AUTO { return .Some([]) }
+        if n.to_u64() > data.len() {
+            data = Vec.filled<u8>(n.to_u64(), 0)
+            if Native.read(mut data.view_of_mut()) != n { return .None }
+        }
+        data.truncate(n.to_u64())
+        .Some(move data)
+    }
+    fn write(data: [u8]) -> bool {
+        if std.os.target() is .Linux {
+            let child = std.sys.spawn_stdin(linux_command(true)) ?? return false
+            if (try child.write_all(data)).is_err() {
+                child.abort()
+                return false
+            }
+            let status = child.close_exit() ?? return false
+            return status is .Code { code: 0 }
+        }
+        Native.write(data) != 0
+    }
+}
+
+priv struct Bridge {
+    send: bool = false
+    receive: bool = false
+    last: Option<u64> = .None
+    warning: str = ""
+}
+
+priv fn reset_bridge(mut bridge: Bridge) {
+    bridge.last = .None
+    bridge.warning = ""
+}
+
+priv fn write_clip(mut bridge: Bridge, data: [u8]) needs { Desktop } {
+    if data.is_empty() || data.len() > MAX_AUTO || !Desktop.write(data) {
+        bridge.warning = "Could not copy to the system clipboard. Try Copy on the item."
+        return
+    }
+    bridge.last = .Some(if std.os.target() is .Linux { std.hash.xxh64(data, 0) } else { Desktop.change() })
+    bridge.warning = ""
+}
+
+// Establish a baseline on enable/resume. Never send an existing clipboard.
+priv fn capture(mut bridge: Bridge) -> Option<Vec<u8>> needs { Desktop } {
+    if !bridge.send { return .None }
+    let change = Desktop.change()
+    if std.os.target() != .Linux {
+        if bridge.last.is_none() { bridge.last = .Some(change) }
+        if bridge.last == .Some(change) { return .None }
+    }
+    let .Some(data) = Desktop.read() else {
+        bridge.warning = "Clipboard unavailable. On Linux install wl-clipboard or xclip."
+        return .None
+    }
+    if std.os.target() is .Linux { change = std.hash.xxh64(data, 0) }
+    else if Desktop.change() != change { return .None }
+    let fresh = bridge.last.is_some() && bridge.last != .Some(change)
+    bridge.last = .Some(change)
+    bridge.warning = ""
+    if !fresh || data.is_empty() || relay_link(data) { return .None }
+    if !std.bytes.is_valid_utf8(data) || std.bytes.find_byte_opt(data, 0).is_some() { return .None }
+    .Some(move data)
+}
+
+priv fn tick(mut b: Board) -> http.TickAction needs { Desktop, std.sys.Clock, http.Client, std.sys.Random } {
+    if b.stopped { return .Stop }
+    if b.peer.id != 0 && (b.bridge.send || b.bridge.receive) {
+        try { sync_peer(mut b)? } catch {
+            RemoteError { status } => {
+                reset_bridge(mut b.bridge)
+                b.peer.cursor = 0
+                b.peer.poll_at = std.sys.Clock.now() + 2_000_000_000
+                if status == 401 { b.bridge = Bridge {} }
+            }
+        }
+        return .Continue
+    }
+    if b.paused || !b.bridge.send { return .Continue }
+    let warning = b.bridge.warning.clone()
+    if capture(mut b.bridge) is .Some(text) {
+        let cmd = Command { op: "add", kind: "text", seq: 0 }
+        let now = std.sys.Clock.wall().ns / 1_000_000
+        b.bridge.warning = add_clip(mut b.history, cmd, text, 0, b.members[0].device.name, now)
+        b.version += 1
+    }
+    if warning != b.bridge.warning { b.version += 1 }
+    .Continue
+}
