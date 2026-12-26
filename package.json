@@ -1,9 +1,10 @@
 {
   "name": "openclipboard",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "scripts": {
-    "bundle": "esbuild vendor.js --bundle --format=esm --minify --legal-comments=inline --outfile=web/vendor.js"
+    "bundle": "esbuild src/vendor.js --bundle --format=esm --minify --legal-comments=inline --outfile=web/vendor.js"
   },
   "devDependencies": {
     "@noble/ciphers": "2.5.0",

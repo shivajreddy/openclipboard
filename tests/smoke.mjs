@@ -3,7 +3,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 import assert from 'node:assert/strict';
-import { gcm } from './web/vendor.js';
+import { gcm } from '../web/vendor.js';
 
 const program = process.argv[2] || (process.platform === 'win32' ? './ocb.exe' : './ocb');
 const processes = [];

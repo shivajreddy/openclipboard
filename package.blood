@@ -1,6 +1,7 @@
 Package {
     name: "openclipboard"
     version: "0.1.0"
+    src: "src"
     entry: "openclipboard.main"
     toolchain: "0.0.23"
     ffi: Ffi {
