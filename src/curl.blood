@@ -1,0 +1,49 @@
+namespace openclipboard
+
+// Outgoing requests use the system's curl: maintained TLS and the certificates this computer trusts.
+priv struct Reply {
+    status: u16 = 0
+    body: str = ""
+    error: str = ""
+}
+
+priv fn loopback(url: str) -> bool {
+    let parsed = std.url.parse(url) ?? return false
+    parsed.host == "localhost" || parsed.host == "127.0.0.1"
+}
+
+priv fn curl(url: str, options: [str]) -> std.sys.Command {
+    let cmd = std.sys.command("curl")
+    let protocol = if loopback(url) { "=http,https" } else { "=https" }
+    // -q must come first. It ignores the user's own curl settings.
+    for arg in ["-q", "-sSf", "--proto", protocol, "--connect-timeout", "10", "--write-out", "\\n%{http_code} %{errormsg}"] {
+        cmd.args.push(arg.clone())
+    }
+    if std.os.target() is .Windows { cmd.args.push("--ssl-revoke-best-effort") }
+    for option in options { cmd.args.push(option.clone()) }
+    cmd.args.push(url.clone())
+    cmd.stderr = .Null
+    cmd
+}
+
+// curl ends its output with a line holding the status and, if it failed, the reason.
+priv fn reply_of(output: str) -> Reply {
+    let end = output.len()
+    while end > 0 && output.byte(end - 1) != '\n' { end -= 1 }
+    let last: view str = output[end..]
+    let space = std.bytes.find_byte(last, 0, last.len(), ' ')
+    Reply {
+        status: (std.num.parse_u64(last[..space]) ?? 0).to_u16()
+        body: if end > 0 { output[..end - 1].clone() } else { "" }
+        error: if space < last.len() { last[space + 1..].clone() } else { "" }
+    }
+}
+
+priv fn request(url: str, options: [str], body: [u8]) -> Reply needs { std.sys.Process } {
+    let missing = "curl is not installed."
+    let child = std.sys.spawn_stdin(curl(url, options)) ?? return Reply { error: missing }
+    // curl can stop before it reads everything. Its own message says why.
+    let _ = try child.write_all(body)
+    let output = child.close() ?? return Reply { error: missing }
+    reply_of(output.stdout)
+}

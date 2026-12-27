@@ -7,12 +7,11 @@ priv const MAX_ITEMS: u64 = 64
 @derive(std.Json)
 priv struct Command {
     op: str
-    seq: u64
-    generation: u64 = 0
     id: u64 = 0
     name: str = ""
     kind: str = ""
     mime: str = ""
+    hash: str = ""
     enabled: bool = false
 }
 
@@ -41,12 +40,20 @@ priv struct History {
     next: u64 = 1
 }
 
-priv fn text_kind(kind: str) -> bool {
-    kind == "text" || kind == "link" || kind == "code" || kind == "color" || kind == "rich"
-}
+priv fn text_kind(kind: str) -> bool { kind == "text" || kind == "rich" }
 
 priv fn plain(data: [u8]) -> [u8] from { data } {
     data[..data.find_byte(0, data.len(), 0)]
+}
+
+// Where the newest text is in the history.
+priv fn newest_text(h: History) -> Option<u64> {
+    let i = h.items.len()
+    while i > 0 {
+        i -= 1
+        if text_kind(h.items[i].info.kind) { return .Some(i) }
+    }
+    .None
 }
 
 priv fn label_valid(name: str) -> bool {

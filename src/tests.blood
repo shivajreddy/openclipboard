@@ -1,25 +1,44 @@
 namespace openclipboard
 
-priv layer FakeDesktop: Desktop {
-    fn change() -> u64 { 7 }
-    fn read() -> Option<Vec<u8>> { .Some(std.bytes.of_str("private")) }
-    fn write(_data: [u8]) -> bool { true }
+priv struct Fake {
+    change: u64 = 1
+    text: str = "copied earlier"
 }
 
-priv fn sample() -> Board {
-    Board {
-        addresses: []
-        members: [
-            Member { device: Device { id: 0, name: "Host", seen: 0 }, key: Vec.filled<u8>(16, 1) }
-            Member { device: Device { id: 1, name: "Phone", seen: 0 }, key: Vec.filled<u8>(16, 2) }
-        ]
-        next: 2
+priv layer FakeDesktop(clip: std.sync.Shared<std.sync.Mutex<Fake>>): Desktop {
+    fn change() -> u64 { clip.with_mutex({ mut c => c.change }) }
+    fn read() -> Option<Vec<u8>> { .Some(std.slice.to_vec(held(clip))) }
+    fn write(data: [u8]) -> bool {
+        copy(clip, std.text.from_utf8_slice(data) ?? return false)
+        true
     }
+}
+
+priv fn held(clip: std.sync.Shared<std.sync.Mutex<Fake>>) -> str { clip.with_mutex({ mut c => c.text.clone() }) }
+
+priv fn copy(clip: std.sync.Shared<std.sync.Mutex<Fake>>, text: str) {
+    clip.with_mutex { mut c =>
+        c.change += 1
+        c.text = text.clone()
+    }
+}
+
+// What the computer sends at one look, or an empty string.
+priv fn sent(mut link: Link) -> str needs { Desktop } {
+    std.text.from_utf8_slice(sync(mut link) ?? []) ?? ""
+}
+
+priv fn signs_in(claims: str) -> bool {
+    claims_valid("e30.${std.enc.base64_str(std.bytes.of_str(claims), .UrlNoPad)}.x", "https://id", "ocb", "n", 100_000)
+}
+
+priv fn add(mut b: Board, text: [u8], source: u64) {
+    assert add_clip(mut b.history, Command { op: "add", kind: "text" }, text, source, "Phone", 0) == ""
 }
 
 test "bounded history preserves pinned entries and binary content" {
     let h = History {}
-    let cmd = Command { op: "add", kind: "file", seq: 1, name: "data.bin" }
+    let cmd = Command { op: "add", kind: "file", name: "data.bin" }
     let bytes: Vec<u8> = [255, 0, 1]
     assert add_clip(mut h, cmd, bytes, 1, "Phone", 0) == ""
     h.items[0].info.pinned = true
@@ -32,12 +51,22 @@ test "bounded history preserves pinned entries and binary content" {
     assert h.used == bytes.len()
 }
 
+test "full pinned history rejects new items without dropping data" {
+    let h = History {}
+    let cmd = Command { op: "add", kind: "text" }
+    for i in 0..MAX_ITEMS {
+        assert add_clip(mut h, cmd, "keep", 0, "Phone", 0) == ""
+        h.items[i].info.pinned = true
+    }
+    assert !add_clip(mut h, cmd, "reject", 0, "Phone", 0).is_empty()
+    assert h.items.len() == MAX_ITEMS && h.used == MAX_ITEMS * 4
+}
+
 test "reject invalid labels and preserve UTF-8 boundaries" {
-    let cmd = Command { op: "add", kind: "text", seq: 1 }
+    let cmd = Command { op: "add", kind: "text" }
     let text = ""
     for _ in 0..639 { text.push("x") }
-    let long = "${text}🥝"
-    assert preview_of(cmd, long) == .Some(text)
+    assert preview_of(cmd, "${text}🥝") == .Some(text)
     assert preview_of(cmd, b"\xff").is_none()
     assert preview_of(cmd, b"a\x00b").is_none()
     cmd.kind = "rich"
@@ -50,167 +79,133 @@ test "reject invalid labels and preserve UTF-8 boundaries" {
     assert preview_of(cmd, "no").is_none()
 }
 
-test "OpenClipboard links stay private inside longer clipboard text and HTML" {
-    let token = secret(0, Vec.filled<u8>(16, 23))
-    let text = ""
-    for _ in 0..300 { text.push("x") }
-    assert private_link("$text\nPrivate dashboard: http://127.0.0.1:47381/#$token\n")
-    assert private_link("plain\x00<a href=\"http://10.0.0.1:47381/#$token\">link</a>")
-    assert !private_link("http://example.org/#section /#1.short /#")
+test "a computer is told only about new text from other devices" {
+    let b = Board {}
+    add(mut b, "old", 1)
+    let first = std.json.decode<Update>(update(b, 0, 2))?
+    assert first.text.is_empty()
+    add(mut b, "its own", 2)
+    assert std.json.decode<Update>(update(b, first.cursor, 2))?.text.is_empty()
+    add(mut b, "fresh", 1)
+    let file = Command { op: "add", kind: "file", name: "photo.jpg" }
+    assert add_clip(mut b.history, file, "data", 1, "Phone", 0) == ""
+    assert std.json.decode<Update>(update(b, first.cursor, 2))?.text == "fresh"
+    add(mut b, Vec.filled<u8>(MAX_AUTO + 1, 65), 1)
+    assert std.json.decode<Update>(update(b, first.cursor, 2))?.text.is_empty()
 }
 
-test "auto-copy only writes incoming text" {
-    provide { FakeDesktop, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
-        let b = sample()
-        b.bridge.receive = true
-        let cmd = Command { op: "add", kind: "text", seq: 1 }
-        assert apply(mut b, cmd, "from host", 0, 0) == "{}"
-        assert b.bridge.last.is_none()
-        assert apply(mut b, cmd, "from phone", 1, 0) == "{}"
-        assert b.bridge.last.is_some()
+test "an iPhone hears once about new text from other devices" {
+    let b = Board { ntfy: "https://ntfy.sh" }
+    b.sessions.push(Session { id: 1, kind: "key", name: "iPhone", hash: hash_of("iphone"), seen: 0, push: true })
+    b.sessions.push(Session { id: 2, kind: "key", name: "Script", hash: hash_of("script"), seen: 0 })
+    add(mut b, "from the iPhone", 1)
+    assert waiting(mut b).is_empty()
+    add(mut b, "from the script", 2)
+    assert waiting(mut b) == [topic_of(b, hash_of("iphone"))]
+    assert waiting(mut b).is_empty()
+}
+
+test "a computer sends new copies, never old ones or what it received" {
+    let clip = std.sync.Shared.new_mutex(Fake {})
+    defer clip.release_mutex()
+    provide { FakeDesktop(clip) } {
+        let link = Link {}
+        receive(mut link, Update { cursor: 5, paused: false })
+        assert sent(mut link).is_empty()
+        copy(clip, "mine")
+        assert sent(mut link) == "mine"
+        receive(mut link, Update { cursor: 6, paused: false, text: "theirs" })
+        assert sent(mut link).is_empty() && held(clip) == "theirs"
+        assert sent(mut link).is_empty()
+
+        // The server took these in before a copy that was already sent.
+        receive(mut link, Update { cursor: 6, paused: false, text: "late" })
+        assert sent(mut link).is_empty() && held(clip) == "theirs"
+        copy(clip, "newer")
+        receive(mut link, Update { cursor: 7, paused: false, text: "older" })
+        assert sent(mut link) == "newer"
+        assert sent(mut link).is_empty() && held(clip) == "newer"
+
+        receive(mut link, Update { cursor: 8, paused: true })
+        copy(clip, "private")
+        assert sent(mut link).is_empty()
+        receive(mut link, Update { cursor: 9, paused: false })
+        assert sent(mut link).is_empty()
+        copy(clip, "public")
+        assert sent(mut link) == "public"
     }
 }
 
-test "guest cannot manage host or remove another sender's clip" {
-    provide { FakeDesktop, std.sys.Random.Fixed, std.sys.Clock.Fixed } {
-        let b = sample()
-        let cmd = Command { op: "add", seq: 1, kind: "text", id: 1 }
-        assert apply(mut b, cmd, "hello", 0, 1) == "{}"
-        for op in ["invite", "delete", "stop", "pause", "receive", "clear"] {
-            cmd.op = op.clone()
-            assert apply(mut b, cmd, "", 1, 1).contains("error")
-        }
-        assert !b.stopped && !b.paused && b.history.items.len() == 1
-        assert !snapshot(b, false).contains("key")
+test "devices stay signed in across restarts until 90 days without use" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Fixed, std.sys.MemFs(), std.sys.Stdio.Null, http.SseHub.Memory(http.SseHubConfig {}) } {
+        let b = Board { file: "/devices.json" }
+        admit(mut b, "browser", "Phone", hash_of("phone"), false, 0)
+        admit(mut b, "desktop", "Laptop", hash_of("laptop"), false, 0)
+        add(mut b, "not written to disk", 1)
+        assert enter(mut b, hash_of("laptop"), 80 * DAY) == .Some(1)
+        assert enter(mut b, hash_of("stranger"), 80 * DAY).is_none()
+        let .Some(again) = open_board("/devices.json", "") else { assert false; return }
+        assert again.history.items.is_empty() && again.next == 3
+        assert enter(mut again, hash_of("phone"), 91 * DAY).is_none()
+        assert enter(mut again, hash_of("laptop"), 91 * DAY) == .Some(0)
+        for i in 0..MAX_SESSIONS { admit(mut again, "browser", "New", hash_of("$i"), false, 92 * DAY) }
+        assert again.sessions.len() == MAX_SESSIONS
+        assert enter(mut again, hash_of("laptop"), 92 * DAY).is_none()
+        std.sys.Fs.write("/devices.json", std.slice.to_vec("{"))?
+        assert open_board("/devices.json", "").is_none()
     }
 }
 
-test "expired invites cannot read history or join" {
-    provide { FakeDesktop, std.sys.Random.Fixed, std.sys.Clock.Test, http.Client.Stub(.empty()) } {
-        let b = sample()
-        let _ = invite_device(mut b)
-        let iv = Vec.filled<u8>(12, 5)
-        let wire = std.bytes.Bytes.new()
-        wire.push_bytes(iv)
-        std.crypto.aes_gcm_seal(b.invite, iv, REQUEST_AAD, "{\"op\":\"join\",\"seq\":1,\"name\":\"Test\"}\n", mut wire)?
-        std.sys.Clock.sleep(std.time.millis(300_001))
-        assert exchange(mut b, 2, wire).status == 401
-        assert b.members.len() == 2
+test "only a key's hash can connect a device" {
+    provide { std.sys.Random.Fixed, std.sys.MemFs(), std.sys.Stdio.Null, http.SseHub.Memory(http.SseHubConfig {}) } {
+        let b = Board { ntfy: "https://ntfy.sh" }
+        admit(mut b, "browser", "Phone", hash_of("phone"), false, 0)
+        let cmd = Command { op: "connect", kind: "key", name: "Shortcuts", hash: hash_of("key"), enabled: true }
+        let topic = "https://ntfy.sh/ocb-${cmd.hash[..24]}"
+        assert apply(mut b, cmd, "", 0, 0) == "{\"topic\":\"$topic\"}"
+        cmd.hash = "/../../../é${hash_of("key")[12..]}"
+        assert cmd.hash.len() == 64 && apply(mut b, cmd, "", 0, 0).contains("error")
+        cmd.hash = hash_of("other")
+        cmd.kind = "browser"
+        assert apply(mut b, cmd, "", 0, 0).contains("error")
+        assert b.sessions.len() == 2
     }
 }
 
-test "full pinned history rejects new items without dropping data" {
-    let h = History {}
-    let cmd = Command { op: "add", kind: "text", seq: 1 }
-    for i in 0..MAX_ITEMS {
-        assert add_clip(mut h, cmd, "keep", 0, "Host", 0) == ""
-        h.items[i].info.pinned = true
-    }
-    assert !add_clip(mut h, cmd, "reject", 0, "Host", 0).is_empty()
-    assert h.items.len() == MAX_ITEMS && h.used == MAX_ITEMS * 4
+test "a malformed answer cannot sign anyone in" {
+    let rest = "\"iss\":\"https://id\",\"nonce\":\"n\",\"exp\":100"
+    assert signs_in("{\"aud\":\"ocb\",$rest}")
+    assert signs_in("{\"aud\":[\"other\",\"ocb\"],$rest}")
+    for aud in ["[\"other\"]", "[]", "[[\"ocb\"]]", "{\"ocb\":1}", "5", "null"] { assert !signs_in("{\"aud\":$aud,$rest}") }
+    for claims in ["", "[]", "{$rest}"] { assert !signs_in(claims) }
+    for token in ["", "..", "e30.*.x", "e30.e30"] { assert !claims_valid(token, "https://id", "ocb", "n", 100_000) }
 }
 
-test "opt-in capture ignores existing text and own writes" {
-    provide { FakeDesktop, std.sys.Clock.Fixed, std.sys.Random.Fixed, http.Client.Stub(.empty()) } {
-        let b = sample()
-        b.bridge.send = true
-        let _ = tick(mut b)
-        assert b.history.items.is_empty()
-        b.bridge.last = .Some(6)
-        write_clip(mut b.bridge, "private")
-        let _ = tick(mut b)
-        assert b.history.items.is_empty()
-        if std.os.target() != .Linux {
-            b.bridge.last = .Some(6)
-            let _ = tick(mut b)
-            assert b.history.items.len() == 1
-            assert b.history.items[0].info.preview == "private"
-        }
+test "addresses are read as browsers write them, and must be encrypted" {
+    assert origin_of("clip.example.com") == .Some("https://clip.example.com")
+    assert origin_of("https://Clip.Example.com:443/") == .Some("https://clip.example.com")
+    assert origin_of("https://clip.example.com:8443") == .Some("https://clip.example.com:8443")
+    assert origin_of("http://127.0.0.1:47381") == .Some("http://127.0.0.1:47381")
+    for wrong in ["", "http://clip.example.com", "http://localhost.example.com", "http://localhost@example.com",
+        "https://a@clip.example.com", "https://clip.example.com/x", "https://clip.example.com/?x", "ftp://clip.example.com"] {
+        assert origin_of(wrong).is_none()
     }
 }
 
-test "a paused host gets only a status check from a send-only desktop" {
-    provide { FakeDesktop, std.sys.Clock.Fixed, std.sys.Random.Fixed, http.Client.Stub(.empty()) } {
-        let b = sample()
-        b.peer = Peer { id: 1, url: "http://127.0.0.1:47381/sync", key: Vec.filled<u8>(16, 2) }
-        b.bridge = Bridge { send: true, last: .Some(6) }
-        http.ClientStubCtrl.on_post("/sync", 423, "")
-        let _ = tick(mut b)
-        let requests = http.ClientStubCtrl.requests()
-        assert requests.len() == 1
-        let .Bytes { data } = requests[0].body else { assert false; return }
-        let clear = std.bytes.Bytes.new()
-        std.crypto.aes_gcm_open(b.peer.key, data[..12], REQUEST_AAD, data[12..], mut clear)?
-        let text = clear.into_str()?
-        assert text.contains("latest") && !text.contains("private")
-        assert b.bridge.last.is_none()
-    }
+test "arguments belong to their command" {
+    let .Some(o) = options_of(["--url=https://a.example/?b=c", "--client-id=ocb"], true) else { assert false; return }
+    assert o.url == "https://a.example/?b=c" && o.client == "ocb"
+    let .Some(o) = options_of(["--no-open", "clip.example.com"], false) else { assert false; return }
+    assert o.address == "clip.example.com" && !o.open
+    assert options_of(["clip.example.com"], true).is_none()
+    assert options_of(["--url=https://a.example"], false).is_none()
+    assert options_of(["a.example", "b.example"], false).is_none()
 }
 
-test "a simultaneous incoming update does not overwrite an unsent local copy" {
-    provide { FakeDesktop, std.sys.Clock.Fixed, std.sys.Random.Fixed, http.Client.Stub(.empty()) } {
-        let b = sample()
-        b.peer = Peer { id: 1, url: "http://127.0.0.1:47381/sync", key: Vec.filled<u8>(16, 2), cursor: 1 }
-        b.bridge = Bridge { send: true, receive: true, last: .Some(6) }
-        let iv = Vec.filled<u8>(12, 5)
-        let wire = std.bytes.Bytes.new()
-        wire.push_bytes(iv)
-        std.crypto.aes_gcm_seal(b.peer.key, iv, std.sys.Random.bytes(12)?, "{\"cursor\":2,\"text\":\"incoming\"}", mut wire)?
-        http.ClientStubCtrl.on_bytes(.Post, .Exact { path: "/sync" }, 200, wire.into_vec())
-        let _ = tick(mut b)
-        assert b.peer.cursor == 2
-        assert http.ClientStubCtrl.request_count() == 2
-    }
-}
-
-test "authenticated requests enforce replay, pause and removal" {
-    provide { FakeDesktop, std.sys.Random.Fixed, std.sys.Clock.Fixed, http.Client.Stub(.empty()) } {
-        let b = sample()
-        let iv: Vec<u8> = Vec.filled<u8>(12, 42)
-        let wire = std.bytes.Bytes.new()
-        wire.push_bytes(iv)
-        std.crypto.aes_gcm_seal(b.members[1].key, iv, REQUEST_AAD, "{\"op\":\"list\",\"seq\":1}\n", mut wire)?
-        assert exchange(mut b, 0, wire).status == 401
-        assert exchange(mut b, 1, wire).status == 200
-        assert exchange(mut b, 1, wire).status == 409
-        b.members[1].seq = 0
-        b.paused = true
-        assert exchange(mut b, 1, wire).status == 423
-        let cmd = Command { op: "remove", seq: 1, id: 1 }
-        assert apply(mut b, cmd, "", 0, 0) == "{}"
-        assert exchange(mut b, 1, wire).status == 401
-    }
-}
-
-test "desktop invites require private literal addresses and never accept admin keys" {
-    let tok = secret(5, Vec.filled<u8>(16, 23))
-    assert invitation("http://192.168.1.22:47381/#$tok").is_some()
-    assert invitation("http://100.70.1.10:47381/#$tok").is_some()
-    assert invitation("http://localhost:47381/#$tok").is_none()
-    assert invitation("http://8.8.8.8:443/#$tok").is_none()
-    assert invitation("http://10.0.0.2:47381/#0.AAAAAAAAAAAAAAAAAAAAAA").is_none()
-    assert invitation("http://10.0.0.2:47381/#1.x").is_none()
-}
-
-test "desktop receiver starts from now, skips its own copies and only receives text" {
-    let h = History {}
-    let cmd = Command { op: "add", kind: "text", seq: 0 }
-    assert add_clip(mut h, cmd, "old", 0, "Host", 0) == ""
-    let baseline = std.json.decode<Update>(latest(h, 0, 2))?
-    assert baseline.text.is_empty()
-    assert add_clip(mut h, cmd, "mine", 2, "Peer", 1) == ""
-    assert std.json.decode<Update>(latest(h, baseline.cursor, 2))?.text.is_empty()
-    assert add_clip(mut h, cmd, "fresh", 0, "Host", 2) == ""
-    cmd.kind = "file"
-    cmd.name = "secret.bin"
-    assert add_clip(mut h, cmd, "data", 0, "Host", 3) == ""
-    assert std.json.decode<Update>(latest(h, baseline.cursor, 2))?.text == "fresh"
-    assert add_clip(mut h, cmd, "photo", 2, "Peer", 4) == ""
-    assert std.json.decode<Update>(latest(h, baseline.cursor, 2))?.text == "fresh"
-    cmd.kind = "text"
-    cmd.name = ""
-    assert add_clip(mut h, cmd, Vec.filled<u8>(MAX_AUTO + 1, 65), 0, "Host", 5) == ""
-    assert std.json.decode<Update>(latest(h, baseline.cursor, 2))?.text == "fresh"
-    assert add_clip(mut h, cmd, "my new copy", 2, "Peer", 6) == ""
-    assert std.json.decode<Update>(latest(h, baseline.cursor, 2))?.text.is_empty()
+test "curl's last line holds the status" {
+    let reply = reply_of("a\nb\n200 ")
+    assert reply.status == 200 && reply.body == "a\nb" && reply.error.is_empty()
+    let failed = reply_of("\n000 Could not resolve host: x")
+    assert failed.status == 0 && failed.body.is_empty() && failed.error == "Could not resolve host: x"
+    assert reply_of("").status == 0
 }

@@ -1,4 +1,3 @@
 * text=auto eol=lf
-web/vendor.js linguist-generated
 # GitHub has no Blood grammar. Borrow Rust's highlighting without counting the files as Rust.
 *.blood linguist-language=Rust linguist-detectable=false

@@ -3,13 +3,6 @@ OpenClipboard includes software distributed under the MIT License:
 Blood (runtime, standard library and packages)
 Copyright (c) 2026 Anomaly
 
-@noble/ciphers
-Copyright (c) 2022 Paul Miller (https://paulmillr.com)
-Copyright (c) 2016 Thomas Pornin <pornin@bolet.org>
-
-QR Code Generator for JavaScript
-Copyright (c) 2009 Kazuhiko Arase (http://www.d-project.com/)
-
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
 in the Software without restriction, including without limitation the rights

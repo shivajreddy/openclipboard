@@ -4,7 +4,7 @@ labels: [bug]
 body:
   - type: markdown
     attributes:
-      value: "Please leave out private links, invitation links and clipboard contents. For vulnerabilities, [report privately](https://github.com/shivajreddy/openclipboard/security/advisories/new)."
+      value: "Please leave out keys, approval links and clipboard contents. For vulnerabilities, [report privately](https://github.com/shivajreddy/openclipboard/security/advisories/new)."
   - type: textarea
     id: what
     attributes:
@@ -17,18 +17,18 @@ body:
     attributes:
       label: Version
       description: The release you downloaded, or the commit you built.
-      placeholder: v0.1.0
+      placeholder: v0.2.0
     validations:
       required: true
   - type: input
-    id: host
+    id: device
     attributes:
-      label: Computer running OpenClipboard
-      placeholder: Windows 11, macOS 15, or Ubuntu 24.04 with Wayland
+      label: Device with the problem
+      placeholder: Windows 11 with ocb connect, or iPhone on iOS 27 with Safari
     validations:
       required: true
   - type: input
-    id: other
+    id: server
     attributes:
-      label: Other device and browser
-      placeholder: iPhone with Safari, or a second desktop running OpenClipboard
+      label: Server
+      placeholder: Debian 13 with Caddy and Pocket ID

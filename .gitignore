@@ -1,6 +1,5 @@
 .blood/
 /.tools/
-node_modules/
 *.exe
 *.dll
 *.pdb

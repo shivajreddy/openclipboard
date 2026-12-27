@@ -1,133 +1,121 @@
 namespace openclipboard
 
-priv const PORT: u16 = 47381
+priv const VERSION: str = "0.2.0"
+priv const USAGE: str = r#"
+ocb connect [ADDRESS]   share this computer's clipboard through a server
+  --no-open             print the approval link without opening a browser
 
-priv fn asset(root: str, name: str, mime: str) -> http.Response needs { std.sys.Fs } {
-    let data = std.sys.Fs.read(std.path.join(root, name)) ?? return http.Response.empty(404)
-    http.Response.bytes(200, move data).with_content_type(mime)
+ocb serve               run the server
+  --url=URL             the HTTPS address people open
+  --issuer=URL          your sign-in provider
+  --client-id=ID        OpenClipboard's client ID there
+  --listen=IP:PORT      where your HTTPS proxy connects (127.0.0.1:47381)
+  --data=FOLDER         where signed-in devices are remembered
+  --ntfy=URL            announces new text to iPhones (https://ntfy.sh)
+"#
+
+priv struct Options {
+    address: str = ""
+    open: bool = true
+    url: str = ""
+    issuer: str = ""
+    client: str = ""
+    listen: str = "127.0.0.1:47381"
+    data: str = ""
+    ntfy: str = "https://ntfy.sh"
 }
 
-priv layer OpenClipboard(state: view std.sync.Mutex<Board>, move root: str): http.App
-    needs { std.sys.Random, std.sys.Fs, std.sys.Clock, Desktop, http.Client } {
-    fn routes(mut r: http.RouterBuilder) fails { http.RouteConflict } {
-        r.add(.Get, "/", 1)?
-        r.add(.Get, "/style.css", 2)?
-        r.add(.Get, "/app.js", 3)?
-        r.add(.Get, "/vendor.js", 4)?
-        r.add(.Post, "/sync", 5)?
-        r.add(.Get, "/openclipboard.png", 6)?
-        r.add(.Get, "/wordmark.png", 7)?
-    }
-
-    fn handle(mut req: http.Request) -> http.Response {
-        if http.unmatched_response(req) is .Some(response) { return response }
-        let response = match req.route_id {
-            1 => asset(root, "index.html", "text/html; charset=utf-8")
-            2 => asset(root, "style.css", "text/css; charset=utf-8")
-            3 => asset(root, "app.js", "text/javascript; charset=utf-8")
-            4 => asset(root, "vendor.js", "text/javascript; charset=utf-8")
-            5 => {
-                let host = req.header("host") ?? ""
-                if req.header("origin") is .Some(origin) && origin != "http://$host" {
-                    return http.Response.empty(403)
-                }
-                let id = std.num.parse_u64(req.header(DEVICE_HEADER) ?? "") ?? return http.Response.empty(401)
-                state.with { mut b => exchange(mut b, id, req.body_bytes()) }
-            }
-            6 => asset(root, "openclipboard.png", "image/png")
-            7 => asset(root, "wordmark.png", "image/png")
-            _ => http.Response.empty(404)
+// Returns nothing if an argument does not belong to the command.
+priv fn options_of(args: [str], server: bool) -> Option<Options> {
+    let o = Options {}
+    for arg in args {
+        let equals = std.bytes.find_byte(arg, 0, arg.len(), '=')
+        let name: view str = arg[..equals]
+        let value = if equals < arg.len() { arg[equals + 1..].clone() } else { "" }
+        if !server {
+            if arg == "--no-open" { o.open = false }
+            else if !arg.starts_with("-") && o.address.is_empty() { o.address = arg.clone() }
+            else { return .None }
         }
-        response.with_header("Cache-Control", "no-store")
-            .with_header("Referrer-Policy", "no-referrer")
-            .with_header("X-Content-Type-Options", "nosniff")
-            .with_header("Content-Security-Policy", "default-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'; img-src 'self' blob: data:")
+        else if name == "--url" { o.url = value }
+        else if name == "--issuer" { o.issuer = value }
+        else if name == "--client-id" { o.client = value }
+        else if name == "--listen" { o.listen = value }
+        else if name == "--data" { o.data = value }
+        else if name == "--ntfy" { o.ntfy = value }
+        else { return .None }
     }
+    .Some(o)
 }
 
-priv fn addresses(port: u16) -> Vec<str> needs { std.sys.Net } {
-    let all: Vec<str> = []
-    let ips = std.sys.Net.local_addrs() ?? return all
-    for ip in ips {
-        if private_ip(ip) {
-            all.push("${ip.text()}:$port")
-        }
-    }
-    all
+priv fn encrypted(url: str) -> bool { url.starts_with("https://") || (url.starts_with("http://") && loopback(url)) }
+
+// The address as browsers write it, if nothing follows the host and port.
+priv fn origin_of(address: str) -> Option<str> {
+    let url = if address.contains("://") { address.clone() } else { "https://$address" }
+    let parsed = std.url.parse(url) ?? return .None
+    let bare = parsed.path == "/" && parsed.userinfo.is_empty() && parsed.query.is_none() && parsed.fragment.is_none()
+    if bare && encrypted(url) { .Some(parsed.origin()) } else { .None }
 }
 
-priv fn launch(url: str) -> bool needs { std.sys.Process } {
-    let cmd = match std.os.target() {
-        .Windows => std.sys.argv_command(["rundll32.exe", "url.dll,FileProtocolHandler", url.clone()])
-        .MacOs => std.sys.argv_command(["open", url.clone()])
-        _ => std.sys.argv_command(["xdg-open", url.clone()])
-    }
-    cmd.timeout_ns = 5_000_000_000
-    cmd.stdout = .Null
-    cmd.stderr = .Null
-    (try std.sys.Process.run_status(cmd)) is .Ok(result) && result.status is .Code { code: 0 }
+priv fn folder_of(name: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let folder = if name.is_empty() { std.path.join(std.sys.state_dir() ?? ".", "openclipboard") } else { name.clone() }
+    let _ = try std.sys.Fs.make_dir_all(folder)
+    folder
 }
 
-pub fn main() -> u8 fails { std.sys.IoError, std.os.Errno } {
-    provide { std.sys.Host, Native, SystemClipboard } {
+priv fn stop(message: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(message)
+    1
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded } {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, SystemClipboard } {
         let args = std.os.args()
-        let port = PORT
-        let local = false
-        let open = true
-        for arg in args {
-            if arg == "--local" { local = true }
-            else if arg == "--no-open" { open = false }
-            else if arg.starts_with("--port=") {
-                let n = std.num.parse_u64(arg[7..]) ?? 0
-                if n < 1024 || n > 65535 {
-                    std.sys.Stdio.eprintln("Choose a port from 1024 to 65535.")
-                    return 2
-                }
-                port = n.to_u16()
-            } else {
-                let usage = "OpenClipboard\nUsage: ocb [--local] [--no-open] [--port=$PORT] [--help]"
-                if arg == "--help" {
-                    std.sys.Stdio.write_out("$usage\n")?
-                    return 0
-                }
-                std.sys.Stdio.eprintln(usage)
-                return 2
-            }
+        let command = args.remove(0) ?? "connect"
+        let usage = "OpenClipboard $VERSION\n$USAGE"
+        if command == "--help" {
+            let _ = try std.sys.Stdio.write_out(usage)
+            return 0
         }
-        let path = std.sys.Process.self_path()?
-        let root = std.path.join(std.path.parent(path) ?? ".", "web")
-        if !std.sys.Fs.exists(std.path.join(root, "index.html"))? {
-            std.sys.Stdio.eprintln("Keep the web folder next to the OpenClipboard executable.")
-            return 1
-        }
-        let addr = if local { http.LOOPBACK } else { http.ANY_ADDR }
-        let listener = http.listen_on(addr, port) ?? {
-            std.sys.Stdio.eprintln("Cannot listen on port $port. Close the other OpenClipboard window or choose another port with ocb --port=NUMBER.")
-            return 1
-        }
+        let server = command == "serve"
+        if !server && command != "connect" { return stop(usage) }
+        let .Some(o) = options_of(args, server) else { return stop(usage) }
+        if !server { return connect(o.address, o.open) }
+
+        let url = origin_of(o.url) ?? return stop("Set --url to the HTTPS address people open, such as https://clip.example.com.")
+        let issuer = std.text.strip_suffix(o.issuer, "/") ?? o.issuer.clone()
+        if !encrypted(issuer) { return stop("Set --issuer to the address of your sign-in provider, such as https://id.example.com.") }
+        if o.client.is_empty() { return stop("Set --client-id to the ID of the client you made at $issuer.") }
+        let ntfy = origin_of(o.ntfy) ?? return stop("Set --ntfy to the address of an ntfy server, such as https://ntfy.sh.")
+        let addr = std.sys.SocketAddr.parse(o.listen) ?? return stop("Set --listen to an IP address and port, such as 127.0.0.1:47381.")
+        let root = std.path.join(std.path.parent(std.sys.Process.self_path() ?? "") ?? ".", "web")
+        if !(std.sys.Fs.exists(std.path.join(root, "index.html")) ?? false) { return stop("Keep the web folder next to the ocb program.") }
+        let file = std.path.join(folder_of(o.data), "devices.json")
+        let .Some(board) = open_board(file, ntfy) else { return stop("Cannot read $file. Fix or delete it, then start again.") }
+        let listener = std.sys.Net.listen(addr, std.sys.ListenOptions {}) ?? return stop("Cannot listen on ${o.listen}. Is OpenClipboard already running?")
         defer std.sys.Net.close_quiet(move listener)
-        let key = std.sys.Random.bytes(16)?
-        let url = "http://127.0.0.1:$port/#${secret(0, key)}"
-        let host = Device { id: 0, name: "Host computer", seen: std.sys.Clock.wall().ns / 1_000_000 }
-        let state = std.sync.Mutex.new(Board {
-            members: [Member { device: host, key }]
-            addresses: if local { [] } else { addresses(port) }
-        })
-        defer { let _ = state.into_inner() }
-        std.sys.Stdio.write_out("OpenClipboard is running. Stop from the dashboard or press Ctrl+C.\n")?
-        std.sys.Stdio.write_out("Private dashboard: $url\n")?
-        if open && !launch(url) { std.sys.Stdio.eprintln("Open the private link above in your browser.") }
-        let options = http.ServeOptions {
-            // Browsers fetch dashboard assets in parallel and keep the connections open.
-            max_conns: MAX_DEVICES * 4, tick_ms: .Some(if std.os.target() is .Linux { 600 } else { 160 }), drain_ms: 400
-            config: http.Config { queue_at_cap: true, max_body: MAX_ITEM + 4125, idle_ms: 20_000, read_progress_ms: 10_000 }
+        let config = Config { url, issuer, client: o.client, root }
+        let state = std.sync.Shared.new_mutex(move board)
+        defer state.release_mutex()
+        std.sys.Stdio.eprintln("OpenClipboard $VERSION serves ${config.url} from ${o.listen}.")
+        // Proxies keep a quiet connection for up to 120 seconds. Closing it first would fail their next request.
+        let limits = http.ServeOptions {
+            max_conns: 256
+            config: http.Config { queue_at_cap: true, max_body: MAX_ITEM + 4097, idle_ms: 150_000, read_progress_ms: 20_000, write_ms: 120_000 }
         }
-        provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }), OpenClipboard(state, move root) } {
-            try {
-                http.serve_on(listener, options, { _ => state.with { mut b => tick(mut b) } })?
-            } catch {
-                std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("OpenClipboard stopped: $kind"); return 1 }
-                _ => { std.sys.Stdio.eprintln("Could not register HTTP routes."); return 1 }
+        provide { http.SseHub.Memory(http.SseHubConfig {}), SignIn(config, state) } {
+            let pool = http.WorkerPool.new(http.WorkerConfig {})?
+            defer pool.release()
+            scope {
+                let workers = fork { pool.run() }
+                defer workers.join_ok()
+                defer pool.close()
+                let phones = fork { announce_to_phones(state) }
+                defer phones.cancel()
+                provide { http.WorkerLane.FromPool(pool), http.PipeLane.None, http.Ticker.None, Server(config, state) } {
+                    http.serve_exchange_on(listener, limits)?
+                }
             }
         }
         0

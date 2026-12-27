@@ -1,0 +1,137 @@
+namespace openclipboard
+
+// Sign-in with OpenID Connect: the authorization code flow with PKCE, as a public client.
+@derive(std.Json)
+priv struct Provider {
+    issuer: str
+    authorization_endpoint: str
+    token_endpoint: str
+}
+
+@derive(std.Json)
+priv struct Tokens { id_token: str }
+
+@derive(std.Json)
+priv struct Claims {
+    iss: str
+    aud: std.json.Value
+    exp: i64
+    nonce: str
+}
+
+priv fn random_token() -> Option<str> needs { std.sys.Random } {
+    .Some(std.enc.base64_str(std.sys.Random.bytes(32) ?? return .None, .UrlNoPad))
+}
+
+priv fn challenge(verifier: str) -> str { std.enc.base64_str(std.crypto.sha256(verifier), .UrlNoPad) }
+
+// Browsers let no other site, and no other host on this domain, set a __Host- cookie.
+priv fn cookie_name(url: str, name: str) -> str {
+    if url.starts_with("https://") { "__Host-$name" } else { name.clone() }
+}
+
+priv fn cookie(url: str, name: str, value: str, age: u64) -> str {
+    let options = http.CookieOptions { secure: url.starts_with("https://"), max_age: .Some(age) }
+    http.Cookie.format(cookie_name(url, name), value, options) ?? ""
+}
+
+priv fn read_cookie(req: http.Request, url: str, name: str) -> str {
+    http.Cookie.get(req.header("cookie") ?? "", cookie_name(url, name)) ?? ""
+}
+
+priv fn form(fields: [(str, str)]) -> str {
+    let out = ""
+    for (name, value) in fields {
+        if !out.is_empty() { out.push("&") }
+        out.push(name)
+        out.push("=")
+        std.url.encode_component(mut out, value)
+    }
+    out
+}
+
+priv fn redirect(to: str) -> http.Response { http.Response.empty(303).with_header("Location", to) }
+
+priv fn device_name(agent: str) -> str {
+    // An iPhone also says Mac, and Android also says Linux.
+    for name in ["iPhone", "iPad", "Android", "Windows", "Mac", "Linux"] {
+        if agent.contains(name) { return name.clone() }
+    }
+    "Browser"
+}
+
+// The token came straight from the provider over HTTPS, which stands in for checking its
+// signature (OpenID Connect Core, 3.1.3.7). What it says is still checked.
+priv fn claims_valid(token: str, issuer: str, client: str, nonce: str, now: i64) -> bool {
+    let parts = token.split(".")
+    if parts.len() != 3 { return false }
+    let bytes = std.enc.base64_decode_vec(parts[1], .UrlNoPad) ?? return false
+    let claims = std.json.decode_bytes<Claims>(bytes) ?? return false
+    let audience = claims.aud.as_str() == .Some(client.clone())
+    for i in 0..claims.aud.len() {
+        if claims.aud.at_view(i) is .Some(entry) && entry.as_str() == .Some(client.clone()) { audience = true }
+    }
+    // Allow a minute of difference between the two clocks.
+    audience && claims.iss == issuer && claims.nonce == nonce && claims.exp > now / 1000 - 60
+}
+
+priv fn discover(config: Config, state: std.sync.Shared<std.sync.Mutex<Board>>) -> Option<Provider>
+    needs { std.sys.Process, std.sys.Stdio } {
+    if state.with_mutex({ mut b => b.provider.clone() }) is .Some(known) { return .Some(known) }
+    let reply = request("${config.issuer}/.well-known/openid-configuration", ["--max-time", "15"], "")
+    let found = std.json.decode<Provider>(reply.body) ?? {
+        std.sys.Stdio.eprintln("Cannot use ${config.issuer} for sign-in. ${reply.error}")
+        return .None
+    }
+    if (std.text.strip_suffix(found.issuer, "/") ?? found.issuer.clone()) != config.issuer {
+        std.sys.Stdio.eprintln("${config.issuer} calls itself ${found.issuer}. Use that address for --issuer.")
+        return .None
+    }
+    state.with_mutex { mut b => b.provider = .Some(found.clone()) }
+    .Some(found)
+}
+
+// Everything needed to check the answer is in the browser's cookie, so nothing piles up here.
+priv fn login(config: Config, state: std.sync.Shared<std.sync.Mutex<Board>>) -> http.Response
+    needs { std.sys.Process, std.sys.Stdio, std.sys.Random } {
+    let .Some(provider) = discover(config, state) else { return redirect("/#error=provider") }
+    let .Some(verifier) = random_token() else { return http.Response.empty(500) }
+    let proof = challenge(verifier)
+    let query = form([
+        ("response_type", "code"), ("client_id", config.client.clone()), ("redirect_uri", "${config.url}/callback"),
+        ("scope", "openid"), ("state", proof.clone()), ("nonce", proof.clone()),
+        ("code_challenge", proof.clone()), ("code_challenge_method", "S256")
+    ])
+    let mark = if provider.authorization_endpoint.contains("?") { "&" } else { "?" }
+    redirect("${provider.authorization_endpoint}$mark$query")
+        .with_header("Set-Cookie", cookie(config.url, "ocb-login", verifier, 600))
+}
+
+priv fn callback(config: Config, state: std.sync.Shared<std.sync.Mutex<Board>>, req: http.Request) -> http.Response
+    needs { std.sys.Process, std.sys.Stdio, std.sys.Random, std.sys.Clock, http.SseHub, std.sys.Fs } {
+    let query = http.Form.parse(std.text.from_utf8_slice(req.query()) ?? "")
+    let verifier = read_cookie(req, config.url, "ocb-login")
+    let proof = challenge(verifier)
+    if verifier.is_empty() || http.Form.get_cloned(query, "state") != .Some(proof.clone()) {
+        return redirect("/#error=expired")
+    }
+    let .Some(code) = http.Form.get_cloned(query, "code") else { return redirect("/#error=denied") }
+    let .Some(provider) = discover(config, state) else { return redirect("/#error=provider") }
+    let body = form([
+        ("grant_type", "authorization_code"), ("client_id", config.client.clone()),
+        ("redirect_uri", "${config.url}/callback"), ("code", move code), ("code_verifier", move verifier)
+    ])
+    let reply = request(provider.token_endpoint, ["--max-time", "15", "--data-binary", "@-"], body)
+    let now = std.sys.Clock.wall().ns / 1_000_000
+    let tokens = std.json.decode<Tokens>(reply.body) ?? Tokens { id_token: "" }
+    if !claims_valid(tokens.id_token, provider.issuer, config.client, proof, now) {
+        std.sys.Stdio.eprintln("Sign-in failed at ${config.issuer}. ${reply.error}")
+        return redirect("/#error=provider")
+    }
+    let .Some(token) = random_token() else { return http.Response.empty(500) }
+    let name = device_name(req.header("user-agent") ?? "")
+    state.with_mutex { mut b => admit(mut b, "browser", name, hash_of(token), false, now) }
+    flush(state)
+    redirect("/").with_header("Set-Cookie", cookie(config.url, "ocb", token, 400 * 24 * 60 * 60))
+        .with_added_header("Set-Cookie", cookie(config.url, "ocb-login", "", 0))
+}

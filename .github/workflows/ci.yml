@@ -38,18 +38,28 @@ jobs:
             archive: OpenClipboard-Linux-x64.tar.gz
             program: unpacked/OpenClipboard/ocb
             display: xvfb-run -a
+          - name: Linux-arm64
+            os: ubuntu-24.04-arm
+            blood: blood
+            archive: OpenClipboard-Linux-arm64.tar.gz
+            program: unpacked/OpenClipboard/ocb
+            display: xvfb-run -a
     steps:
       - uses: actions/checkout@v7
 
       - name: Install Blood
         if: runner.os != 'Windows'
-        uses: anomalyco/blood/.github/actions/setup-blood@f3fc22cb0beab5bef698feaf274a7d472deb61af # v0.0.23
+        run: |
+          version=$(sed -n 's/.*toolchain: "\(.*\)".*/\1/p' package.blood)
+          curl -sSfLO --retry 5 "https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install/install.sh"
+          sh install.sh --version "$version"
+          echo ~/.blood/bin >> "$GITHUB_PATH"
 
       - name: Install Blood (Windows)
         if: runner.os == 'Windows'
         run: |
           $version = (Select-String package.blood -Pattern 'toolchain: "(.+)"').Matches[0].Groups[1].Value
-          Invoke-WebRequest "https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install/install.ps1" -OutFile "$env:RUNNER_TEMP\install.ps1"
+          Invoke-WebRequest "https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install/install.ps1" -OutFile "$env:RUNNER_TEMP\install.ps1" -MaximumRetryCount 5 -RetryIntervalSec 5
           & "$env:RUNNER_TEMP\install.ps1" -Version $version -InstallRoot "$PWD\.tools\blood" -NoPathUpdate
 
       - name: Fetch packages
@@ -70,7 +80,7 @@ jobs:
         run: |
           blood build --release --opt s -o ocb
           mkdir -p dist/OpenClipboard
-          cp -R ocb web README.md LICENSE NOTICE.txt ~/.blood/default/{UNICODE-LICENSE.txt,THIRD-PARTY-NOTICES.md} dist/OpenClipboard
+          cp -R ocb web docs README.md LICENSE NOTICE.txt ~/.blood/default/{UNICODE-LICENSE.txt,THIRD-PARTY-NOTICES.md} dist/OpenClipboard
           tar -czf dist/${{ matrix.archive }} -C dist OpenClipboard
 
       - name: Install clipboards (Linux)
@@ -98,12 +108,13 @@ jobs:
           timeout 20 sh -c 'until [ -S "$XDG_RUNTIME_DIR/wayland-1" ]; do sleep 1; done'
           WAYLAND_DISPLAY=wayland-1 node tests/smoke.mjs ${{ matrix.program }}
 
-      - name: Verify the minified libraries
+      - name: Start the service from the server guide
         if: runner.os == 'Linux'
         run: |
-          npm ci --ignore-scripts
-          npm run bundle
-          git diff --exit-code web/vendor.js
+          sudo tar xz -C /opt --no-same-owner < dist/${{ matrix.archive }}
+          sed -n '/^\[Unit\]/,/^WantedBy/p' docs/server.md | sudo tee /etc/systemd/system/openclipboard.service
+          sudo systemctl enable --now openclipboard
+          curl -sSf --retry 5 --retry-connrefused http://127.0.0.1:47381 | grep '<title>OpenClipboard' || { sudo journalctl -u openclipboard; exit 1; }
 
       - uses: actions/upload-artifact@v7
         with:
@@ -129,5 +140,6 @@ jobs:
         run: |
           version="${GITHUB_REF_NAME#v}"
           grep -qF "version: \"$version\"" package.blood
+          grep -qF "VERSION: str = \"$version\"" src/main.blood
           grep -qF "\"ProductVersion\", \"$version\"" native/openclipboard.rc
           gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "OpenClipboard $version" --generate-notes

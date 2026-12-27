@@ -1,0 +1,147 @@
+namespace openclipboard
+
+priv struct Config {
+    url: str
+    issuer: str
+    client: str
+    root: str
+}
+
+// Route, file and type. A file's place in this list is its route ID.
+priv const FILES: [(str, str, str); 7] = [
+    ("/", "index.html", "text/html; charset=utf-8"),
+    ("/style.css", "style.css", "text/css; charset=utf-8"),
+    ("/app.js", "app.js", "text/javascript; charset=utf-8"),
+    ("/manifest.webmanifest", "manifest.webmanifest", "application/manifest+json"),
+    ("/openclipboard.png", "openclipboard.png", "image/png"),
+    ("/icon.png", "icon.png", "image/png"),
+    ("/wordmark.png", "wordmark.png", "image/png")
+]
+priv const LOGIN: u32 = 10
+priv const CALLBACK: u32 = 11
+// These and higher need a signed-in device.
+priv const EVENTS: u32 = 20
+priv const API: u32 = 21
+priv const READ_TEXT: u32 = 22
+priv const ADD_TEXT: u32 = 23
+
+priv const HEADERS: [(str, str); 5] = [
+    // Without this, nginx holds back live updates.
+    ("X-Accel-Buffering", "no"),
+    ("Cache-Control", "no-store"),
+    ("Referrer-Policy", "no-referrer"),
+    ("X-Content-Type-Options", "nosniff"),
+    ("Content-Security-Policy", "default-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'; img-src 'self' blob: data:")
+]
+
+priv fn asset(root: str, id: u32) -> http.Response needs { std.sys.Fs } {
+    let (_, name, mime) = FILES[id.to_u64()]
+    let data = std.sys.Fs.read(std.path.join(root, name)) ?? return http.Response.empty(404)
+    http.Response.bytes(200, move data).with_content_type(mime)
+}
+
+priv fn credential(config: Config, req: http.Request) -> str {
+    hash_of(req.bearer() ?? read_cookie(req, config.url, "ocb"))
+}
+
+// Signing in waits for the provider, so it runs on worker threads.
+priv layer SignIn(config: Config, state: std.sync.Shared<std.sync.Mutex<Board>>): http.WorkerHandler
+    needs { std.sys.Process, std.sys.Stdio, std.sys.Random, std.sys.Clock, http.SseHub, std.sys.Fs } {
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        .Reply(if meta.route_id == LOGIN { login(config, state) } else { callback(config, state, req) })
+    }
+}
+
+priv layer Server(config: Config, state: std.sync.Shared<std.sync.Mutex<Board>>): http.Exchange
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, http.SseHub } {
+    fn routes(mut r: http.RouterBuilder) fails { http.RouteConflict } {
+        for i in 0..FILES.len() { r.add(.Get, FILES[i].0, i.to_u32())? }
+        r.add_with_plan(.Get, "/login", LOGIN, .Worker {})?
+        r.add_with_plan(.Get, "/callback", CALLBACK, .Worker {})?
+        r.add(.Get, "/events", EVENTS)?
+        r.add(.Post, "/api", API)?
+        r.add(.Get, "/text", READ_TEXT)?
+        r.add(.Post, "/text", ADD_TEXT)?
+    }
+
+    // Runs before the body arrives, so a stranger cannot make the server hold an upload.
+    fn check_head(meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+        if meta.route_id < EVENTS || meta.route_id == http.NO_ROUTE {
+            let bare = req.header("transfer-encoding").is_none() && (req.header("content-length") ?? "0") == "0"
+            return if bare { .Proceed } else { .Reply(http.Response.empty(413)) }
+        }
+        let now = std.sys.Clock.wall().ns / 1_000_000
+        if state.with_mutex({ mut b => enter(mut b, credential(config, req), now) }) is .None {
+            return .Reply(http.Response.empty(401))
+        }
+        // Other sites can make a browser send its cookie. Only our page has this origin.
+        if req.bearer().is_none() && req.method() is .Post && req.header("origin") != .Some(config.url.clone()) {
+            return .Reply(http.Response.empty(403))
+        }
+        .Proceed
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if http.unmatched_response(req) is .Some(response) { return .Reply(response) }
+        if meta.route_id < LOGIN { return .Reply(asset(config.root, meta.route_id)) }
+        let now = std.sys.Clock.wall().ns / 1_000_000
+        let hash = credential(config, req)
+        if meta.route_id == EVENTS {
+            let query = http.Form.parse(std.text.from_utf8_slice(req.query()) ?? "")
+            let since = std.num.parse_u64(http.Form.get_cloned(query, "since") ?? "") ?? 0
+            let opened = state.with_mutex { mut b =>
+                if enter(mut b, hash, now) is .Some(index) {
+                    let id = b.sessions[index].id
+                    let first = update(b, since, id)
+                    b.streams.push(meta.conn_id)
+                    announce(mut b, b.history.next)
+                    Option.Some((id, first))
+                } else { Option.None }
+            }
+            let .Some((id, first)) = opened else { return .Reply(http.Response.empty(401)) }
+            let _ = http.SseHub.subscribe(meta.conn_id, "$id")
+            let _ = http.SseHub.push_to(meta.conn_id, http.SseFrame { data: first })
+            flush(state)
+            // Room for the largest synced text, written as JSON.
+            return .Sse {
+                head: http.ResponseHead.sse(),
+                config: http.SseConfig { max_queue_bytes: 8 * MAX_AUTO, heartbeat_ms: 10_000 }
+            }
+        }
+        let response = state.with_mutex { mut b =>
+            if enter(mut b, hash, now) is .Some(index) {
+                if meta.route_id == API { exchange(mut b, req.body_bytes(), index, now) }
+                else if meta.route_id == ADD_TEXT { add_text(mut b, req.body_bytes(), index, now) }
+                else { get_text(b) }
+            } else { http.Response.empty(401) }
+        }
+        flush(state)
+        .Reply(response)
+    }
+
+    fn on_send(_meta: http.RequestMeta, mut head: http.ResponseHead) {
+        for i in 0..HEADERS.len() { head.headers.set(HEADERS[i].0, HEADERS[i].1) ?? () }
+    }
+
+    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) {
+        if meta.route_id != EVENTS { return }
+        state.with_mutex { mut b =>
+            let open = b.streams.len()
+            b.streams.retain { id => id != meta.conn_id }
+            if b.streams.len() != open { announce(mut b, b.history.next) }
+        }
+        flush(state)
+    }
+}
+
+priv fn open_board(file: str, ntfy: str) -> Option<Board> needs { std.sys.Fs, std.sys.Clock } {
+    // Numbers keep rising across restarts, so a device that slept through one still catches up.
+    let history = History { next: std.num.max(std.sys.Clock.wall().ns / 1_000_000, 1).to_u64() }
+    let board = Board { file: file.clone(), ntfy: ntfy.clone(), version: history.next, announced: history.next, history }
+    if !(std.sys.Fs.exists(file) ?? return .None) { return .Some(board) }
+    let saved = std.json.decode_bytes<Saved>(std.sys.Fs.read(file) ?? return .None) ?? return .None
+    for s in saved.sessions { board.next = std.num.max(board.next, s.id + 1) }
+    board.paused = saved.paused
+    board.sessions = move saved.sessions
+    .Some(board)
+}

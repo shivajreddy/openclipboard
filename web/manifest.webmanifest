@@ -1,0 +1,9 @@
+{
+  "name": "OpenClipboard",
+  "short_name": "Clipboard",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f6f8fc",
+  "theme_color": "#3e51d9",
+  "icons": [{"src": "/icon.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"}]
+}

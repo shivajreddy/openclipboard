@@ -1,0 +1,181 @@
+namespace openclipboard
+
+priv struct Link {
+    cursor: u64 = 0
+    paused: bool = false
+    live: bool = false
+    seen: Option<Seen> = .None
+    incoming: str = ""
+}
+
+@derive(std.Json)
+priv struct Sent {
+    cursor: u64 = 0
+    error: str = ""
+}
+
+// Text the server had before our last copy must not replace that copy. A new connection always
+// sets the cursor, in case the server's clock was wrong when it started counting.
+priv fn receive(mut link: Link, move change: Update) {
+    link.paused = change.paused
+    if link.live && change.cursor <= link.cursor { return }
+    link.live = true
+    link.cursor = change.cursor
+    if !change.text.is_empty() { link.incoming = move change.text }
+}
+
+// Returns a new copy to send. It wins over text that arrived in the same moment.
+priv fn sync(mut link: Link) -> Option<Vec<u8>> needs { Desktop } {
+    let copied: Option<Vec<u8>> = .None
+    // Forgetting what was seen makes the first look after a pause a fresh start.
+    if link.paused { link.seen = .None } else { copied = capture(mut link.seen) }
+    if copied.is_some() || (!link.incoming.is_empty() && write_clip(mut link.seen, link.incoming)) {
+        link.incoming = ""
+    }
+    copied
+}
+
+priv fn send(url: str, file: str, text: [u8]) -> Reply needs { std.sys.Process, std.sys.Env } {
+    let body = std.bytes.Bytes.with_capacity(text.len() + 64)
+    body.push_str("{\"op\":\"add\",\"kind\":\"text\"}\n")
+    body.push_bytes(text)
+    request("$url/api", ["--config", file.clone(), "--max-time", "30", "--data-binary", "@-"], body)
+}
+
+// Keeps this computer and the server in step until the connection ends, then says why it did.
+priv fn follow(mut link: Link, url: str, file: str) -> Reply
+    needs { Desktop, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
+    link.live = false
+    let cmd = curl("$url/events?since=${link.cursor}", ["--config", file.clone(), "--no-buffer"])
+    let options = std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Capture, stderr: .Null, own_group: std.os.target() is .Windows, reset_sigpipe: true
+    }
+    let stream = std.sys.spawn_io(cmd, options) ?? return Reply { error: "curl is not installed." }
+    defer stream.abort()
+    let turn: u64 = if std.os.target() is .Linux { 600_000_000 } else { 160_000_000 }
+    let heard = std.sys.Clock.wall().ns
+    let buffer = std.bytes.Bytes.new()
+    while true {
+        let got = try stream.read_stdout_within(mut buffer, turn)
+        let now = std.sys.Clock.wall().ns
+        if got is .Ok(count) {
+            if count == 0 { return reply_of(buffer.to_str() ?? "") }
+            heard = now
+        } else if got is .Err(e) && !(e.kind is .TimedOut) {
+            return Reply { error: "The connection closed." }
+        }
+        // The server says something every 10 seconds. The wall clock also counts time asleep.
+        if now - heard > 25_000_000_000 || buffer.len() > 8 * MAX_AUTO { return Reply { error: "The server stopped answering." } }
+        while true {
+            let end = buffer.view_of().find_byte(0, buffer.len(), '\n')
+            if end == buffer.len() { break }
+            let line = buffer.to_str_range(0, end) ?? ""
+            buffer.consume(end + 1)
+            if !line.starts_with("data: ") { continue }
+            // After a sign-out the server sends no more updates. Connecting again shows that.
+            let change = std.json.decode<Update>(line[6..].clone()) ?? return Reply { error: "The server sent an unknown message." }
+            if !link.live { std.sys.Stdio.eprintln("Connected to $url.") }
+            receive(mut link, move change)
+        }
+        if !link.live { continue }
+        let before = link.seen
+        if sync(mut link) is .Some(text) {
+            let reply = send(url, file, text)
+            // If it never arrived, look at the clipboard again once connected.
+            if reply.status == 0 || reply.status >= 500 { link.seen = before }
+            if reply.status != 200 { return reply }
+            let sent = std.json.decode<Sent>(reply.body) ?? Sent {}
+            if !sent.error.is_empty() { std.sys.Stdio.eprintln("Not sent: ${sent.error}") }
+            link.cursor = std.num.max(link.cursor, sent.cursor)
+        }
+    }
+    Reply {}
+}
+
+// The link is also on screen, so failing to open a browser is no problem.
+priv fn launch(url: str) needs { Native, std.sys.Process } {
+    if std.os.target() is .Windows {
+        let _ = Native.open(0, 0, "$url\0", 0, 0, 1)
+        return
+    }
+    let cmd = std.sys.argv_command([if std.os.target() is .MacOs { "open" } else { "xdg-open" }, url.clone()])
+    // Detached, because xdg-open can run until the browser closes.
+    let options = std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true
+    }
+    let child = std.sys.spawn_io(cmd, options) ?? return
+    match std.sys.IoChild.detach(move child) {
+        .Ok(_) => ()
+        .Err { error: std.sys.IoDetachError { child, .. } } => child.abort()
+    }
+}
+
+// The saved connection is a curl settings file, which keeps the key off every command line.
+priv fn saved_server(file: str) -> str needs { std.sys.Fs } {
+    let text = std.text.from_utf8_slice(std.sys.Fs.read(file) ?? return "") ?? return ""
+    if !text.starts_with("# ") { return "" }
+    text[2..text.find("\n") ?? return ""].clone()
+}
+
+priv fn ask_approval(url: str, file: str, open: bool) -> bool
+    needs { Native, std.sys.Process, std.sys.Env, std.sys.Random, std.sys.Stdio, std.sys.Fs } {
+    let token = random_token() ?? return false
+    std.sys.Fs.write(file, std.slice.to_vec("# $url\nheader = \"Authorization: Bearer $token\"\n")) ?? return false
+    let hash = hash_of(token)
+    let host = std.sys.Env.hostname() ?? ""
+    let name = host[..std.bytes.find_byte(host, 0, host.len(), '.')].clone()
+    let link = "$url/#${form([("connect", hash.clone()), ("name", if name.is_empty() { "Computer" } else { move name })])}"
+    std.sys.Stdio.eprintln("Approve this computer in your browser. Check that it shows the code ${code_of(hash)}.\n\n  $link\n")
+    if open { launch(link) }
+    true
+}
+
+priv fn code_of(hash: str) -> str { "${hash[..4]}-${hash[4..8]}" }
+
+priv fn connect(server: str, open: bool) -> u8
+    needs { Desktop, Native, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    let folder = folder_of("")
+    let file = std.path.join(folder, "connection")
+    let lock = std.sys.Fs.open(std.path.join(folder, "lock"), .ReadWriteCreate) ?? return stop("Cannot use the folder $folder.")
+    defer std.sys.close_quiet(move lock)
+    std.sys.Fs.lock(lock, .ExclusiveNonBlocking) ?? return stop("OpenClipboard is already connected here.")
+    if std.os.target() is .Linux && (Desktop.read().is_none() || (std.sys.Env.var("WAYLAND_DISPLAY") ?? std.sys.Env.var("DISPLAY") ?? "").is_empty()) {
+        return stop("No clipboard found. Run this in a desktop session with wl-clipboard (Wayland) or xclip (X11) installed.")
+    }
+    let saved = saved_server(file)
+    let address = if server.is_empty() { saved.clone() } else { server.clone() }
+    if address.is_empty() {
+        std.sys.Stdio.eprintln("Address of your OpenClipboard server, such as https://clip.example.com:")
+        let line = std.bytes.Bytes.new()
+        let _ = try std.sys.Stdio.read_in(mut line)
+        address = std.text.trim(line.to_str() ?? "")
+    }
+    let url = origin_of(address) ?? return stop("$address is not an HTTPS address. Use one such as https://clip.example.com.")
+    let link = Link {}
+    let connected = false
+    let asked = 0i64
+    let wait = 1i64
+    let reply = if saved == url { follow(mut link, url, file) } else { Reply { status: 401 } }
+    while true {
+        let now = std.sys.Clock.wall().ns
+        if link.live { connected = true; wait = 1 }
+        if reply.status == 401 {
+            if connected {
+                return stop("This computer was signed out. Run ocb connect to sign in again.")
+            }
+            if asked == 0 {
+                asked = now
+                if !ask_approval(url, file, open) { return stop("Cannot write $file.") }
+            } else if now - asked > 900_000_000_000 {
+                return stop("Nobody approved this computer. Run ocb connect to try again.")
+            }
+            wait = 2
+        } else {
+            if wait == 1 { std.sys.Stdio.eprintln("Cannot reach $url (${reply.error}). Trying again.") }
+            wait = std.num.min(wait * 2, 16)
+        }
+        std.sys.Clock.sleep(std.time.millis(wait * 1000))
+        reply = follow(mut link, url, file)
+    }
+    0
+}

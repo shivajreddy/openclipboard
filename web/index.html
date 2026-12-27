@@ -2,11 +2,12 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#3e51d9">
-  <title>OpenClipboard · Shared clipboard</title>
+  <title>OpenClipboard</title>
   <link rel="icon" type="image/png" href="/openclipboard.png">
-  <link rel="apple-touch-icon" href="/openclipboard.png">
+  <link rel="apple-touch-icon" href="/icon.png">
+  <link rel="manifest" href="/manifest.webmanifest">
   <link rel="stylesheet" href="/style.css">
   <script type="module" src="/app.js"></script>
 </head>
@@ -19,35 +20,25 @@
       </div>
       <div class="controls" id="controls" hidden>
         <span id="status" role="status">Connecting</span>
-        <button id="pause" class="line host"><i data-icon="pause"></i>Pause</button>
-        <button id="help" class="icon" aria-label="Help and shortcuts" title="Help and shortcuts"><i data-icon="help"></i></button>
-        <button id="stop" class="icon danger" aria-label="Stop OpenClipboard" title="Stop OpenClipboard"><i data-icon="power"></i></button>
+        <button id="pause" class="line"><i data-icon="pause"></i>Pause</button>
+        <button id="help" class="icon" aria-label="Help" title="Help"><i data-icon="help"></i></button>
+        <button id="leave" class="icon danger" aria-label="Sign out" title="Sign out"><i data-icon="power"></i></button>
       </div>
     </div>
   </header>
   <main class="wrap">
     <section id="gate" class="card">
       <img src="/openclipboard.png" width="64" height="64" alt="">
-      <h1 id="gateTitle">Starting OpenClipboard…</h1>
+      <h1 id="gateTitle">Opening OpenClipboard…</h1>
       <p id="gateText" role="status"></p>
-      <form id="join" hidden>
-        <label for="deviceName">Device name</label>
-        <input id="deviceName" maxlength="32" required autocomplete="off">
-        <button class="primary">Join clipboard <i data-icon="arrow"></i></button>
-      </form>
-      <form id="enter" hidden>
-        <label for="code">Pairing code</label>
-        <input id="code" required autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste an invite link or code">
-        <button class="primary">Continue <i data-icon="arrow"></i></button>
-      </form>
-      <button id="backLocal" class="line" hidden>Return to local clipboard</button>
-      <noscript>Enable JavaScript to open the encrypted clipboard.</noscript>
+      <button id="signIn" class="primary" hidden>Sign in <i data-icon="arrow"></i></button>
+      <noscript>Enable JavaScript to open the clipboard.</noscript>
     </section>
     <div id="app" hidden>
       <section class="workspace">
         <div class="row heading">
           <h1>Clipboard</h1>
-          <button id="mobilePair" class="line host"><i data-icon="plus"></i>Pair device</button>
+          <button id="mobileAdd" class="line"><i data-icon="plus"></i>Add device</button>
         </div>
         <div id="notice" role="status" hidden></div>
         <form class="card" id="composer">
@@ -56,8 +47,7 @@
           <div class="row toolbar">
             <input type="file" id="files" hidden multiple>
             <button type="button" id="attach" class="quiet"><i data-icon="clip"></i>Add files</button>
-            <button type="button" id="paste" class="quiet" hidden><i data-icon="paste"></i>Paste</button>
-            <span class="hint" id="dragHint">or drag &amp; drop</span>
+            <button type="button" id="paste" class="quiet"><i data-icon="paste"></i>Paste</button>
             <span class="spacer"></span>
             <span class="shortcut" id="shortcut">Ctrl ↵</span>
             <button class="primary" id="send" disabled>Send<i data-icon="arrow"></i></button>
@@ -69,7 +59,7 @@
             <button id="pinned" aria-pressed="false"><i data-icon="pin"></i>Pinned</button>
           </nav>
           <label class="search"><i data-icon="search"></i><input id="query" type="search" aria-label="Search history" placeholder="Search"></label>
-          <button id="clear" class="icon host" title="Clear unpinned history" aria-label="Clear unpinned history" disabled><i data-icon="trash"></i></button>
+          <button id="clear" class="icon" title="Clear unpinned history" aria-label="Clear unpinned history" disabled><i data-icon="trash"></i></button>
         </div>
         <div id="history"></div>
         <div id="empty">
@@ -86,7 +76,7 @@
         </div>
       </section>
       <aside>
-        <section id="welcome" class="card host">
+        <section id="welcome" class="card">
           <svg class="scene" viewBox="0 0 300 140" fill="none" aria-hidden="true">
             <ellipse cx="145" cy="113" rx="111" ry="13" fill="#415bba" opacity=".1"/>
             <path d="M52 68C12 28 108 1 156 31S270 21 263 81" stroke="#438fcf" stroke-width="1.7" stroke-dasharray="4 6" stroke-linecap="round"/>
@@ -108,25 +98,17 @@
             <path d="m78 17 2 7 7 2-7 2-2 7-2-7-7-2 7-2Zm182 71 2 6 6 2-6 2-2 6-2-6-6-2 6-2Z" fill="#e7a83c"/>
           </svg>
           <h2>Connect your devices</h2>
-          <p>Pair a phone, tablet or computer on the same Wi-Fi to share your clipboard.</p>
-          <button id="pair" class="primary"><i data-icon="qr"></i>Pair a device</button>
+          <p>Add your phone and computers. They all share this clipboard.</p>
+          <button id="add" class="primary"><i data-icon="plus"></i>Add a device</button>
         </section>
         <section class="card side">
           <div class="row">
             <h2>Devices <span id="deviceCount"></span></h2>
-            <button class="icon host" id="pairMore" aria-label="Pair another device" title="Pair another device"><i data-icon="plus"></i></button>
+            <button class="icon" id="addMore" aria-label="Add a device" title="Add a device"><i data-icon="plus"></i></button>
           </div>
           <div id="devices"></div>
-          <button id="link" class="quiet host"><i data-icon="link"></i>Join another clipboard</button>
-          <button id="unlink" class="line" hidden>Leave clipboard</button>
-          <div id="automation" class="host">
-            <h3>System clipboard</h3>
-            <label>Auto-send text<input id="autoSend" type="checkbox" role="switch"></label>
-            <label>Auto-copy incoming text<input id="autoCopy" type="checkbox" role="switch"></label>
-            <p id="warning" hidden></p>
-          </div>
         </section>
-        <small class="privacy"><i data-icon="lock"></i>Encrypted transfer · Local network</small>
+        <small class="privacy"><i data-icon="lock"></i>History stays in your server’s memory</small>
       </aside>
     </div>
   </main>

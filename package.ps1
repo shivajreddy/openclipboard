@@ -7,7 +7,7 @@ try {
     & .\blood.ps1 build --release --opt s -o ocb.exe
     if ($LASTEXITCODE) { throw 'OpenClipboard build failed.' }
     if ((Get-Item ocb.exe).VersionInfo.ProductName -ne 'OpenClipboard') { throw 'Missing OpenClipboard resources.' }
-    $files = @('ocb.exe', 'web', 'README.md', 'LICENSE', 'NOTICE.txt')
+    $files = @('ocb.exe', 'web', 'docs', 'README.md', 'LICENSE', 'NOTICE.txt')
     $tools = Split-Path (Split-Path (Get-Command blood.exe).Source)
     foreach ($notice in 'UNICODE-LICENSE.txt', 'THIRD-PARTY-NOTICES.md') {
         if (Test-Path "$tools\$notice") { $files += "$tools\$notice" }
